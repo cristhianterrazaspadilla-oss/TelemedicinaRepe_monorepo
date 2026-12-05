@@ -7,6 +7,9 @@ const DESTINATIONS: Readonly<Record<string, string>> = Object.freeze({
   solicitudes: '/admin/tenant-requests', reportes: '/admin/reportes',
   documentos_panel: '/admin/documentos', agenda: '/admin/agenda',
   inicio_medico: '/admin/inicio-medico', lista_espera: '/admin/lista-espera',
+  resultados_laboratorio: '/admin/resultados-laboratorio',
+  mediciones_laboratorio: '/admin/resultados-laboratorio',
+  evolucion_laboratorio: '/admin/resultados-laboratorio',
   consultas: '/admin/consultas', mis_documentos: '/mis-documentos',
   mis_citas: '/mis-citas', especialistas: '/especialistas', panel_admin: '/admin/dashboard',
 });

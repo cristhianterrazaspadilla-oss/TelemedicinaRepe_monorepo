@@ -11,6 +11,13 @@ from app.modules.medical_records.laboratory_results.dependencies import (
 )
 
 
+def is_active_doctor(db: Session, user_id: int, clinic_id: int) -> bool:
+    return db.scalar(select(Medico.id_medico).where(
+        Medico.id_usuario == user_id, Medico.id_clinica == clinic_id,
+        func.lower(Medico.estado) == "activo",
+    ).limit(1)) is not None
+
+
 def clinician(
     ctx: Contexto = Depends(requerir_permisos(PERMISO_READ, PERMISO_DESCARGA)),
     db: Session = Depends(get_db),
@@ -18,11 +25,9 @@ def clinician(
     if ctx.rol != "MEDICO":
         raise HTTPException(403, "Se requiere un médico autorizado")
     active_clinic = db.scalar(select(Clinica.estado).where(Clinica.id_clinica == ctx.id_clinica))
-    active_doctor = db.scalar(select(Medico.id_medico).where(
-        Medico.id_usuario == ctx.id_usuario, Medico.id_clinica == ctx.id_clinica,
-        func.lower(Medico.estado) == "activo",
-    ))
-    if canonical_tenant_status(active_clinic) != CANONICAL_ACTIVE or active_doctor is None:
+    if canonical_tenant_status(active_clinic) != CANONICAL_ACTIVE or not is_active_doctor(
+        db, ctx.id_usuario, ctx.id_clinica
+    ):
         raise HTTPException(403, "Se requiere un médico activo en la clínica de la sesión")
     return ctx
 

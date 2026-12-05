@@ -1,10 +1,18 @@
 from dataclasses import dataclass
 
+from app.modules.medical_records.laboratory_results.dependencies import (
+    PERMISO_DESCARGA, PERMISO_READ, PERMISO_REVIEW,
+)
+
 from .schemas import Guide
 
 
 AUTHENTICATED = frozenset({"global", "admin", "medico", "recepcion", "paciente"})
 STAFF = frozenset({"admin", "medico", "recepcion"})
+DOCTOR = frozenset({"medico"})
+LAB_READ = frozenset({PERMISO_READ, PERMISO_DESCARGA})
+LAB_REVIEW = LAB_READ | {PERMISO_REVIEW}
+LAB_GUIDES = frozenset({"resultados_laboratorio", "mediciones_laboratorio", "evolucion_laboratorio"})
 
 
 @dataclass(frozen=True)
@@ -12,14 +20,16 @@ class Entry:
     roles: frozenset[str]
     terms: tuple[str, ...]
     guide: Guide
-    permission: str | None = None
+    permissions: frozenset[str] = frozenset()
+    active_doctor: bool = False
 
 
-def entry(destination, roles, terms, title, requirements, steps, errors, permission=None):
+def entry(destination, roles, terms, title, requirements, steps, errors, *,
+          permissions=frozenset(), active_doctor=False):
     return Entry(roles, terms, Guide(
         id=destination, funcion=title, titulo=title, requisitos=requirements,
         pasos=steps, errores=errors, destino=destination,
-    ), permission)
+    ), permissions, active_doctor)
 
 
 CATALOG = (
@@ -43,6 +53,34 @@ CATALOG = (
           "Documentos clínicos", ["Personal de la clínica"],
           ["Abre Documentos en el panel.", "Selecciona un documento y usa Volver a documentos para regresar."],
           ["Si un documento no aparece, comprueba los filtros y la clínica activa."]),
+    entry("resultados_laboratorio", STAFF,
+          ("resultados de laboratorio", "resultado de laboratorio", "informe de laboratorio",
+           "informes de laboratorio", "analisis de laboratorio"),
+          "Consultar resultados de laboratorio", ["Permiso de lectura de resultados"],
+          ["Abre Resultados de Laboratorio en el panel y filtra por paciente, fechas o estado.",
+           "Abre el resultado. Si tienes permiso de archivo y el resultado está incorporado, pulsa Ver archivo."],
+          ["Si el resultado no aparece, comprueba los filtros y la clínica activa."],
+          permissions=frozenset({PERMISO_READ})),
+    entry("mediciones_laboratorio", DOCTOR,
+          ("mediciones de laboratorio", "extraer mediciones", "revisar mediciones",
+           "confirmar mediciones", "rectificar mediciones", "rectificar una medicion"),
+          "Revisar mediciones de laboratorio", ["Médico activo con permisos de lectura, archivo y revisión"],
+          ["Abre Resultados de Laboratorio y selecciona un resultado incorporado.",
+           "En Mediciones de laboratorio pulsa Extraer mediciones. Contrasta el borrador con el informe original.",
+           "Revisa las filas, guarda el borrador y pulsa Confirmar mediciones.",
+           "Para corregir una medición confirmada, pulsa Rectificar e indica el motivo."],
+          ["Si la identidad discrepa, comprueba el informe original y verifica la identidad antes de confirmar."],
+          permissions=LAB_REVIEW, active_doctor=True),
+    entry("evolucion_laboratorio", DOCTOR,
+          ("evolucion de laboratorio", "evolucion de las mediciones", "evolucion de mediciones",
+           "evolucion de los resultados de laboratorio", "evolucion de resultados de laboratorio",
+           "grafica de laboratorio", "abrir informe fuente"),
+          "Consultar evolución de laboratorio", ["Médico activo con permisos de lectura y archivo"],
+          ["Abre Resultados de Laboratorio y selecciona un resultado vinculado al paciente.",
+           "Pulsa Ver evolución de laboratorio y elige el parámetro y el período.",
+           "Selecciona un punto o consulta su detalle en la tabla. Pulsa Abrir informe fuente y luego Ver archivo."],
+          ["La evolución muestra solo mediciones confirmadas y vigentes de resultados incorporados."],
+          permissions=LAB_READ, active_doctor=True),
     entry("agenda", STAFF, ("agenda", "horarios", "bloqueos"),
           "Agenda médica", ["Administración, medicina o recepción"],
           ["Abre Agenda en el menú lateral.", "Medicina y recepción pueden seleccionar servicio y fecha para consultar la agenda. Administración revisa los bloqueos."],
@@ -58,7 +96,7 @@ CATALOG = (
     entry("lista_espera", STAFF, ("lista de espera", "turno liberado"),
           "Lista de espera", ["Permiso waitlist:read"],
           ["Abre Lista de espera en el menú lateral.", "Revisa los registros visibles de la clínica."],
-          ["Solicita a administración que revise el permiso si la opción no aparece."], "waitlist:read"),
+          ["Solicita a administración que revise el permiso si la opción no aparece."], permissions=frozenset({"waitlist:read"})),
     entry("mis_documentos", frozenset({"paciente"}), ("documentos", "documento", "mis documentos"),
           "Mis documentos", ["Paciente autenticado"],
           ["Abre Mis documentos desde la portada o el menú de usuario.", "Selecciona un documento y usa Volver a documentos."],

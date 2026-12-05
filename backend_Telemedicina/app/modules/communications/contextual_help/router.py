@@ -8,6 +8,8 @@ from app.core.tenant_status import CANONICAL_ACTIVE, canonical_tenant_status
 from app.modules.appointments.doctor_entity_links.context import resolve_active_medical_link_for_tenant
 from app.modules.auth.dependencies import get_current_tenant_id_opcional, get_current_user
 from app.modules.auth.models import Clinica, Usuario
+from app.modules.medical_records.laboratory_measurements.dependencies import is_active_doctor
+from .catalog import LAB_READ, LAB_REVIEW
 from .schemas import HelpRequest, HelpResponse
 from .service import answer
 
@@ -43,8 +45,16 @@ def help_message(
         return HelpResponse(mensaje="Selecciona una clínica activa para consultar sus guías.",
                             guias=[], fuente="estatica")
     permissions = set(context.permisos) if context else {
-        f"{p.modulo}:{p.accion}".lower() for p in (user.rol_rel.permisos if user.rol_rel else ())
+        code
+        for p in (user.rol_rel.permisos if user.rol_rel else ())
         if p.estado.upper() == "ACTIVO"
+        for code in (p.nombre, f"{p.modulo}:{p.accion}".lower())
+        if code
     }
+    if tenant_id != user.id_clinica:
+        permissions.difference_update(LAB_REVIEW)
+    can_use_laboratory = role == "medico" and LAB_READ <= permissions and is_active_doctor(
+        db, user.id_usuario, tenant_id
+    )
     db.rollback()
-    return answer(request, role, permissions)
+    return answer(request, role, permissions, active_doctor=can_use_laboratory)

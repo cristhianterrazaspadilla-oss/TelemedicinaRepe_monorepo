@@ -1,0 +1,88 @@
+import json
+import logging
+import re
+import unicodedata
+
+from google import genai
+from google.genai import types
+
+from app.core.config import settings
+
+logger = logging.getLogger(__name__)
+
+
+def normalized(text: str) -> str:
+    ascii_text = unicodedata.normalize("NFD", text.casefold())
+    return "".join(c for c in ascii_text if not unicodedata.combining(c))
+
+
+def contains_phrase(text: str, phrase: str) -> bool:
+    return re.search(r"(?<!\w)" + re.escape(normalized(phrase)) + r"(?!\w)", text) is not None
+
+
+def gemini_client(*, timeout: int):
+    return genai.Client(
+        api_key=settings.GEMINI_API_KEY.get_secret_value().strip(),
+        vertexai=False,
+        http_options=types.HttpOptions(timeout=timeout, retry_options=types.HttpRetryOptions(attempts=1)),
+    )
+
+
+def _generate(model: str, payload: dict, config: types.GenerateContentConfig):
+    key = settings.GEMINI_API_KEY.get_secret_value().strip()
+    if not key:
+        return None
+    try:
+        with gemini_client(timeout=12000) as client:
+            return client.models.generate_content(
+                model=model, contents=json.dumps(payload, ensure_ascii=False), config=config,
+            )
+    except Exception as exc:
+        logger.info("Gemini conversacional indisponible (%s, %s)", type(exc).__name__, getattr(exc, "code", None))
+        return None
+
+
+def select_guides(payload: dict, schema):
+    response = _generate(settings.AI_HELP_MODEL, payload, types.GenerateContentConfig(
+        system_instruction=(
+            "Los términos de cada entrada tienen coincidencia verificada con la consulta. "
+            "Selecciona los identificadores de las guías coincidentes y devuélvelos en guias."
+        ),
+        response_mime_type="application/json", response_json_schema=schema.model_json_schema(),
+        max_output_tokens=512, thinking_config=types.ThinkingConfig(thinking_level="MINIMAL"),
+    ))
+    if response is None:
+        return None
+    try:
+        return schema.model_validate_json(response.text or "")
+    except ValueError:
+        return None
+
+
+def booking_arguments(choices: dict[str, list[str]]) -> dict | None:
+    declaration = types.FunctionDeclaration(
+        name="extraer_preferencias", description="Selecciona preferencias reconocidas sin inventar valores.",
+        parameters_json_schema={
+            "type": "object", "properties": {
+                field: {"type": "string", "enum": values} for field, values in choices.items()
+            }, "additionalProperties": False,
+        },
+    )
+    response = _generate(settings.AI_BOOKING_MODEL, choices, types.GenerateContentConfig(
+        system_instruction="Llama una sola vez a extraer_preferencias. Omite los campos con múltiples valores incompatibles.",
+        tools=[types.Tool(function_declarations=[declaration])],
+        tool_config=types.ToolConfig(function_calling_config=types.FunctionCallingConfig(
+            mode="ANY", allowed_function_names=["extraer_preferencias"],
+        )),
+        automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+        max_output_tokens=512, thinking_config=types.ThinkingConfig(thinking_level="MINIMAL"),
+    ))
+    calls = response.function_calls if response is not None else None
+    if not calls or len(calls) != 1 or calls[0].name != declaration.name:
+        return None
+    args = calls[0].args
+    if not isinstance(args, dict) or any(
+        not isinstance(value, str) or value not in choices.get(key, []) for key, value in args.items()
+    ):
+        return None
+    return args

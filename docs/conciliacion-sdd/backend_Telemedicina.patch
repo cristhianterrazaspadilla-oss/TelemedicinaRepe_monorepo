@@ -1,0 +1,1327 @@
+--- a/backend_Telemedicina/alembic/env.py
++++ b/backend_Telemedicina/alembic/env.py
+@@ -20,11 +20,6 @@
+     VinculacionMedicoRol,
+     VinculacionMedicoEspecialidad,
+     HistorialVinculacionMedico,
+-    VinculacionMedicoRol,
+-    VinculacionMedicoEspecialidad,
+-    VinculacionMedicoSede,
+-    HistorialVinculacionMedico,
+-    CredencialTemporalMedico,
+     CredencialTemporalMedico,
+ )
+ from app.modules.medical_records.models import Paciente, FichaClinica  # noqa: F401
+--- a/backend_Telemedicina/alembic/versions/017_notificaciones_outbox_cu20.py
++++ b/backend_Telemedicina/alembic/versions/017_notificaciones_outbox_cu20.py
+@@ -10,85 +10,60 @@
+ 
+ 
+ def upgrade():
+-    # Idempotente: en el entorno desplegado estas tablas pueden existir ya
+-    # (creadas con `metadata.create_all` o por una ejecución parcial anterior)
+-    # mientras `alembic_version` todavía no registra esta revisión.
++    op.create_table(
++        "dispositivos_autorizados",
++        sa.Column("id_dispositivo", sa.BigInteger(), primary_key=True, autoincrement=True),
++        sa.Column("id_clinica", sa.BigInteger(), sa.ForeignKey("clinicas.id_clinica"), nullable=True),
++        sa.Column("id_usuario", sa.BigInteger(), sa.ForeignKey("usuarios.id_usuario"), nullable=False),
++        sa.Column("rol_usuario", sa.String(30), nullable=True),
++        sa.Column("canal", sa.String(12), nullable=False),
++        sa.Column("dispositivo_id", sa.String(64), nullable=False),
++        sa.Column("push_destino_cifrado", sa.LargeBinary(), nullable=True),
++        sa.Column("push_destino_hash", sa.String(64), nullable=True),
++        sa.Column("estado", sa.String(16), nullable=False, server_default="ACTIVO"),
++        sa.Column("revision", sa.Integer(), nullable=False, server_default="1"),
++        sa.Column("creado_en", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
++        sa.Column("revocado_en", sa.DateTime(timezone=True), nullable=True),
++        sa.UniqueConstraint("id_usuario", "canal", "dispositivo_id", name="uq_disp_usr_canal_cu20"),
++        sa.CheckConstraint("canal IN ('PWA', 'FLUTTER')", name="ck_disp_canal_cu20"),
++        sa.CheckConstraint("estado IN ('ACTIVO', 'REVOCADO')", name="ck_disp_estado_cu20"),
++    )
++    op.create_index("ix_dispositivos_usuario_activo", "dispositivos_autorizados", ["id_usuario", "estado"])
++    op.create_index("ix_dispositivos_clinica_usuario", "dispositivos_autorizados", ["id_clinica", "id_usuario"])
++
++    op.create_table(
++        "eventos_outbox",
++        sa.Column("id_evento", sa.BigInteger(), primary_key=True, autoincrement=True),
++        sa.Column("id_clinica", sa.BigInteger(), sa.ForeignKey("clinicas.id_clinica"), nullable=True),
++        sa.Column("id_usuario_destino", sa.BigInteger(), sa.ForeignKey("usuarios.id_usuario"), nullable=False),
++        sa.Column("recurso_tipo", sa.String(50), nullable=False),
++        sa.Column("recurso_id", sa.String(64), nullable=False),
++        sa.Column("transicion", sa.String(60), nullable=False),
++        sa.Column("canal_objetivo", sa.String(20), nullable=False, server_default="MULTI"),
++        sa.Column("revision", sa.Integer(), nullable=False, server_default="1"),
++        sa.Column("dispositivo_id", sa.String(64), nullable=True),
++        sa.Column("idempotency_hash", sa.String(64), nullable=False, unique=True),
++        sa.Column("payload", sa.JSON(), nullable=False),
++        sa.Column("estado", sa.String(20), nullable=False, server_default="PENDIENTE"),
++        sa.Column("intentos", sa.Integer(), nullable=False, server_default="0"),
++        sa.Column("max_intentos", sa.Integer(), nullable=False, server_default="3"),
++        sa.Column("ultimo_error", sa.Text(), nullable=True),
++        sa.Column("proximo_intento_en", sa.DateTime(timezone=True), nullable=True),
++        sa.Column("creado_en", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
++        sa.Column("entregado_en", sa.DateTime(timezone=True), nullable=True),
++        sa.CheckConstraint(
++            "estado IN ('PENDIENTE', 'REINTENTO', 'ENVIADO', 'FALLIDO', 'FALLIDO_PARCIAL', 'SIN_DESTINOS')",
++            name="ck_outbox_estado_cu20",
++        ),
++    )
++    op.create_index("ix_outbox_pendiente", "eventos_outbox", ["estado", "proximo_intento_en", "creado_en"])
++    op.create_index("ix_outbox_idempotencia", "eventos_outbox", ["idempotency_hash"])
++    op.create_index("ix_outbox_clinica", "eventos_outbox", ["id_clinica", "estado"])
++
++    # Extensión aditiva y compatible hacia atrás de la tabla `notificaciones`
+     bind = op.get_bind()
+     inspector = sa.inspect(bind)
+-    tablas = set(inspector.get_table_names())
+-
+-    if "dispositivos_autorizados" not in tablas:
+-        op.create_table(
+-            "dispositivos_autorizados",
+-            sa.Column("id_dispositivo", sa.BigInteger(), primary_key=True, autoincrement=True),
+-            sa.Column("id_clinica", sa.BigInteger(), sa.ForeignKey("clinicas.id_clinica"), nullable=True),
+-            sa.Column("id_usuario", sa.BigInteger(), sa.ForeignKey("usuarios.id_usuario"), nullable=False),
+-            sa.Column("rol_usuario", sa.String(30), nullable=True),
+-            sa.Column("canal", sa.String(12), nullable=False),
+-            sa.Column("dispositivo_id", sa.String(64), nullable=False),
+-            sa.Column("push_destino_cifrado", sa.LargeBinary(), nullable=True),
+-            sa.Column("push_destino_hash", sa.String(64), nullable=True),
+-            sa.Column("estado", sa.String(16), nullable=False, server_default="ACTIVO"),
+-            sa.Column("revision", sa.Integer(), nullable=False, server_default="1"),
+-            sa.Column("creado_en", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+-            sa.Column("revocado_en", sa.DateTime(timezone=True), nullable=True),
+-            sa.UniqueConstraint("id_usuario", "canal", "dispositivo_id", name="uq_disp_usr_canal_cu20"),
+-            sa.CheckConstraint("canal IN ('PWA', 'FLUTTER')", name="ck_disp_canal_cu20"),
+-            sa.CheckConstraint("estado IN ('ACTIVO', 'REVOCADO')", name="ck_disp_estado_cu20"),
+-        )
+-
+-    # La tabla puede existir sin los índices declarados por esta migración.
+-    op.execute(
+-        "CREATE INDEX IF NOT EXISTS ix_dispositivos_usuario_activo "
+-        "ON dispositivos_autorizados (id_usuario, estado)"
+-    )
+-    op.execute(
+-        "CREATE INDEX IF NOT EXISTS ix_dispositivos_clinica_usuario "
+-        "ON dispositivos_autorizados (id_clinica, id_usuario)"
+-    )
+-
+-    if "eventos_outbox" not in tablas:
+-        op.create_table(
+-            "eventos_outbox",
+-            sa.Column("id_evento", sa.BigInteger(), primary_key=True, autoincrement=True),
+-            sa.Column("id_clinica", sa.BigInteger(), sa.ForeignKey("clinicas.id_clinica"), nullable=True),
+-            sa.Column("id_usuario_destino", sa.BigInteger(), sa.ForeignKey("usuarios.id_usuario"), nullable=False),
+-            sa.Column("recurso_tipo", sa.String(50), nullable=False),
+-            sa.Column("recurso_id", sa.String(64), nullable=False),
+-            sa.Column("transicion", sa.String(60), nullable=False),
+-            sa.Column("canal_objetivo", sa.String(20), nullable=False, server_default="MULTI"),
+-            sa.Column("revision", sa.Integer(), nullable=False, server_default="1"),
+-            sa.Column("dispositivo_id", sa.String(64), nullable=True),
+-            sa.Column("idempotency_hash", sa.String(64), nullable=False, unique=True),
+-            sa.Column("payload", sa.JSON(), nullable=False),
+-            sa.Column("estado", sa.String(20), nullable=False, server_default="PENDIENTE"),
+-            sa.Column("intentos", sa.Integer(), nullable=False, server_default="0"),
+-            sa.Column("max_intentos", sa.Integer(), nullable=False, server_default="3"),
+-            sa.Column("ultimo_error", sa.Text(), nullable=True),
+-            sa.Column("proximo_intento_en", sa.DateTime(timezone=True), nullable=True),
+-            sa.Column("creado_en", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+-            sa.Column("entregado_en", sa.DateTime(timezone=True), nullable=True),
+-            sa.CheckConstraint(
+-                "estado IN ('PENDIENTE', 'REINTENTO', 'ENVIADO', 'FALLIDO', 'FALLIDO_PARCIAL', 'SIN_DESTINOS')",
+-                name="ck_outbox_estado_cu20",
+-            ),
+-        )
+-
+-    op.execute(
+-        "CREATE INDEX IF NOT EXISTS ix_outbox_pendiente "
+-        "ON eventos_outbox (estado, proximo_intento_en, creado_en)"
+-    )
+-    op.execute(
+-        "CREATE INDEX IF NOT EXISTS ix_outbox_idempotencia "
+-        "ON eventos_outbox (idempotency_hash)"
+-    )
+-    op.execute(
+-        "CREATE INDEX IF NOT EXISTS ix_outbox_clinica "
+-        "ON eventos_outbox (id_clinica, estado)"
+-    )
+-
+-    # Extensión aditiva y compatible hacia atrás de la tabla `notificaciones`
+-    if "notificaciones" in tablas:
++    if "notificaciones" in inspector.get_table_names():
+         existentes = {col["name"] for col in inspector.get_columns("notificaciones")}
+         columnas_nuevas = [
+             ("id_clinica", sa.Column("id_clinica", sa.BigInteger(), sa.ForeignKey("clinicas.id_clinica"), nullable=True)),
+@@ -108,5 +83,5 @@
+ 
+ 
+ def downgrade():
+-    op.execute("DROP TABLE IF EXISTS eventos_outbox CASCADE")
+-    op.execute("DROP TABLE IF EXISTS dispositivos_autorizados CASCADE")
++    op.drop_table("eventos_outbox")
++    op.drop_table("dispositivos_autorizados")
+--- a/backend_Telemedicina/app/core/config.py
++++ b/backend_Telemedicina/app/core/config.py
+@@ -5,12 +5,12 @@
+ 
+ 
+ class Settings(BaseSettings):
++    SUBSCRIPTION_CYCLE_WORKER_ENABLED: bool = False
+     GEMINI_API_KEY: SecretStr = SecretStr("")
+     AI_HELP_MODEL: str = "gemini-3.5-flash-lite"
+     AI_BOOKING_MODEL: str = "gemini-3.5-flash-lite"
+     AI_BOOKING_TIMEZONE: str = "America/La_Paz"
+     AI_LAB_EXTRACTION_MODEL: str = "gemini-3.5-flash-lite"
+-    SUBSCRIPTION_CYCLE_WORKER_ENABLED: bool = False
+     # Base de Datos PostgreSQL
+     database_url_override: SecretStr | None = Field(default=None, validation_alias="DATABASE_URL")
+     DB_NAME: str = "telemedicina"
+--- a/backend_Telemedicina/app/main.py
++++ b/backend_Telemedicina/app/main.py
+@@ -180,9 +180,8 @@
+ 
+ 
+ @app.get("/", tags=["General"], summary="Health Check")
+-@app.get("/health", tags=["General"], summary="Health Check")
+ def health_check():
+-    """Endpoint de estado del servicio (alias `/health` para sondas y README)."""
++    """Endpoint de estado del servicio."""
+     return {
+         "status": "ok",
+         "app": "Telemedicina API",
+--- a/backend_Telemedicina/app/modules/appointments/consultas/service.py
++++ b/backend_Telemedicina/app/modules/appointments/consultas/service.py
+@@ -1,9 +1,8 @@
+ import logging
+-from collections.abc import Callable
+ 
+ from fastapi import HTTPException, status
+ from datetime import date, datetime, time
+-from typing import List, Optional
++from typing import Callable, List, Optional
+ from sqlalchemy import exists, or_, select
+ from sqlalchemy.orm import Session, joinedload
+ 
+--- a/backend_Telemedicina/app/modules/appointments/doctor_entity_links/models.py
++++ b/backend_Telemedicina/app/modules/appointments/doctor_entity_links/models.py
+@@ -90,11 +90,6 @@
+         back_populates="vinculacion",
+         cascade="all, delete-orphan",
+     )
+-    sedes = relationship(
+-        "VinculacionMedicoSede",
+-        back_populates="vinculacion",
+-        cascade="all, delete-orphan",
+-    )
+     historial = relationship(
+         "HistorialVinculacionMedico",
+         back_populates="vinculacion",
+@@ -173,36 +168,6 @@
+         )
+ 
+ 
+-class VinculacionMedicoSede(Base):
+-    """Sede de CU33 asignada a un vínculo médico-entidad.
+-
+-    La tabla depende del catálogo `sedes` de CU33; la revisión Alembic de CU29
+-    que la crea cuelga del head que incluye CU33.
+-    """
+-
+-    __tablename__ = "vinculacion_medico_sede"
+-
+-    id_vinculacion = Column(
+-        BigInteger,
+-        ForeignKey("vinculaciones_medico_entidad.id_vinculacion", ondelete="CASCADE"),
+-        primary_key=True,
+-    )
+-    id_sede = Column(
+-        BigInteger,
+-        ForeignKey("sedes.id", ondelete="RESTRICT"),
+-        primary_key=True,
+-        index=True,
+-    )
+-
+-    vinculacion = relationship("VinculacionMedicoEntidad", back_populates="sedes")
+-
+-    def __repr__(self) -> str:
+-        return (
+-            f"<VinculacionMedicoSede(id_vinculacion={self.id_vinculacion}, "
+-            f"id_sede={self.id_sede})>"
+-        )
+-
+-
+ class HistorialVinculacionMedico(Base):
+     __tablename__ = "historial_vinculaciones_medico"
+     __table_args__ = (
+@@ -277,7 +242,6 @@
+     "VinculacionMedicoEntidad",
+     "VinculacionMedicoRol",
+     "VinculacionMedicoEspecialidad",
+-    "VinculacionMedicoSede",
+     "HistorialVinculacionMedico",
+     "CredencialTemporalMedico",
+ ]
+--- a/backend_Telemedicina/app/modules/appointments/doctor_entity_links/service.py
++++ b/backend_Telemedicina/app/modules/appointments/doctor_entity_links/service.py
+@@ -21,7 +21,6 @@
+     VinculacionMedicoEntidad,
+     VinculacionMedicoEspecialidad,
+     VinculacionMedicoRol,
+-    VinculacionMedicoSede,
+ )
+ from app.modules.appointments.doctor_entity_links.schemas import (
+     AsignacionesInput,
+@@ -32,7 +31,6 @@
+ )
+ from app.modules.appointments.models import Especialidad, Medico
+ from app.modules.auth.models import Clinica, Permiso, Rol, RolPermiso, Usuario
+-from app.modules.tenants.models import Sede
+ 
+ TABLA_VINCULACION = "vinculaciones_medico_entidad"
+ HORAS_VIGENCIA_CREDENCIAL = 72
+@@ -121,31 +119,6 @@
+     return list(filas.all())
+ 
+ 
+-async def _sedes_asignadas(db: AsyncSession, id_vinculacion: int) -> List[int]:
+-    filas = await db.scalars(
+-        select(VinculacionMedicoSede.id_sede)
+-        .where(VinculacionMedicoSede.id_vinculacion == id_vinculacion)
+-        .order_by(VinculacionMedicoSede.id_sede)
+-    )
+-    return [int(id_sede) for id_sede in filas.all()]
+-
+-
+-async def _sedes_por_vinculacion(
+-    db: AsyncSession, ids: List[int]
+-) -> Dict[int, List[int]]:
+-    resultado: Dict[int, List[int]] = {id_vinculacion: [] for id_vinculacion in ids}
+-    if not ids:
+-        return resultado
+-    filas = await db.execute(
+-        select(VinculacionMedicoSede.id_vinculacion, VinculacionMedicoSede.id_sede)
+-        .where(VinculacionMedicoSede.id_vinculacion.in_(ids))
+-        .order_by(VinculacionMedicoSede.id_sede)
+-    )
+-    for id_vinculacion, id_sede in filas.all():
+-        resultado[id_vinculacion].append(int(id_sede))
+-    return resultado
+-
+-
+ async def _cargar_usuarios(
+     db: AsyncSession, ids: List[int]
+ ) -> Dict[int, Usuario]:
+@@ -211,7 +184,6 @@
+     medico: Optional[Medico],
+     roles: List[Tuple[Rol, bool]],
+     especialidades: List[Tuple[Especialidad, bool]],
+-    sedes: Optional[List[int]] = None,
+ ) -> Dict[str, Any]:
+     return {
+         "id_vinculacion": link.id_vinculacion,
+@@ -229,7 +201,7 @@
+         "existe_perfil": medico is not None,
+         "roles": _serializar_roles(roles),
+         "especialidades": _serializar_especialidades(especialidades),
+-        "sedes": list(sedes or []),
++        "sedes": [],
+         "fecha_invitacion": link.fecha_invitacion,
+         "respondido_en": link.respondido_en,
+         "fecha_estado": link.fecha_estado,
+@@ -296,7 +268,12 @@
+ 
+ async def _validar_asignaciones(
+     db: AsyncSession, id_clinica: int, datos: AsignacionesInput
+-) -> Tuple[List[Rol], List[Especialidad], int, List[Sede]]:
++) -> Tuple[List[Rol], List[Especialidad], int]:
++    if datos.sedes:
++        raise HTTPException(
++            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
++            detail="La asignación de sedes no está habilitada hasta disponer de CU33",
++        )
+     if datos.id_rol_principal not in datos.roles:
+         raise HTTPException(
+             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+@@ -354,34 +331,7 @@
+                 detail="Solo una especialidad puede ser principal",
+             )
+ 
+-    sedes: List[Sede] = []
+-    if datos.sedes:
+-        if len(set(datos.sedes)) != len(datos.sedes):
+-            raise HTTPException(
+-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+-                detail="La lista de sedes contiene identificadores duplicados",
+-            )
+-        sedes = list(
+-            (await db.scalars(select(Sede).where(Sede.id.in_(datos.sedes)))).all()
+-        )
+-        if len(sedes) != len(set(datos.sedes)):
+-            raise HTTPException(
+-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+-                detail="Una o más sedes no existen",
+-            )
+-        for sede in sedes:
+-            if int(sede.id_clinica) != int(id_clinica):
+-                raise HTTPException(
+-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+-                    detail=f"La sede '{sede.nombre}' pertenece a otra entidad",
+-                )
+-            if not bool(sede.activa):
+-                raise HTTPException(
+-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+-                    detail=f"La sede '{sede.nombre}' está inactiva",
+-                )
+-
+-    return roles, especialidades, datos.id_rol_principal, sedes
++    return roles, especialidades, datos.id_rol_principal
+ 
+ 
+ async def _crear_asignaciones(
+@@ -391,7 +341,6 @@
+     especialidades: List[Especialidad],
+     id_rol_principal: int,
+     datos: AsignacionesInput,
+-    sedes: Optional[List[Sede]] = None,
+ ) -> None:
+     for rol in roles:
+         db.add(
+@@ -412,25 +361,16 @@
+                 es_principal=bool(principales.get(especialidad.id_especialidad, False)),
+             )
+         )
+-    for sede in sedes or []:
+-        db.add(
+-            VinculacionMedicoSede(
+-                id_vinculacion=id_vinculacion,
+-                id_sede=sede.id,
+-            )
+-        )
+     await db.flush()
+ 
+ 
+ def _snapshot_asignaciones(
+-    roles: List[Tuple[Rol, bool]],
+-    especialidades: List[Tuple[Especialidad, bool]],
+-    sedes: Optional[List[int]] = None,
++    roles: List[Tuple[Rol, bool]], especialidades: List[Tuple[Especialidad, bool]]
+ ) -> Dict[str, Any]:
+     return {
+         "roles": _serializar_roles(roles),
+         "especialidades": _serializar_especialidades(especialidades),
+-        "sedes": list(sedes or []),
++        "sedes": [],
+     }
+ 
+ 
+@@ -492,7 +432,7 @@
+     direccion_ip: Optional[str] = None,
+ ) -> Dict[str, Any]:
+     id_clinica = int(actor.id_clinica)
+-    roles, especialidades, id_rol_principal, sedes = await _validar_asignaciones(
++    roles, especialidades, id_rol_principal = await _validar_asignaciones(
+         db, id_clinica, datos.asignaciones
+     )
+ 
+@@ -621,7 +561,6 @@
+             especialidades,
+             id_rol_principal,
+             datos.asignaciones,
+-            sedes,
+         )
+ 
+         if credencial_plana is not None:
+@@ -653,7 +592,7 @@
+                 }
+                 for especialidad in especialidades
+             ],
+-            "sedes": [int(sede.id) for sede in sedes],
++            "sedes": [],
+         }
+         await _registrar_historial(
+             db,
+@@ -760,7 +699,6 @@
+     usuarios = await _cargar_usuarios(db, [link.id_usuario for link in links])
+     medicos = await _cargar_medicos(db, [link.id_usuario for link in links])
+     asignaciones = await _asignaciones_por_vinculacion(db, ids)
+-    sedes_asignadas = await _sedes_por_vinculacion(db, ids)
+ 
+     items = []
+     for link in links:
+@@ -772,7 +710,6 @@
+                 medicos.get(link.id_usuario),
+                 roles,
+                 especialidades,
+-                sedes_asignadas.get(link.id_vinculacion, []),
+             )
+         )
+     return {"total": total, "page": page, "per_page": per_page, "items": items}
+@@ -804,7 +741,6 @@
+     medicos = await _cargar_medicos(db, [link.id_usuario])
+     roles = await _roles_asignados(db, link.id_vinculacion)
+     especialidades = await _especialidades_asignadas(db, link.id_vinculacion)
+-    sedes = await _sedes_asignadas(db, link.id_vinculacion)
+ 
+     filas_historial = await db.execute(
+         select(HistorialVinculacionMedico, Usuario)
+@@ -835,7 +771,6 @@
+             medicos.get(link.id_usuario),
+             roles,
+             especialidades,
+-            sedes,
+         ),
+         "historial": historial,
+     }
+@@ -849,7 +784,7 @@
+     direccion_ip: Optional[str] = None,
+ ) -> Dict[str, Any]:
+     id_clinica = int(actor.id_clinica)
+-    roles, especialidades, id_rol_principal, sedes = await _validar_asignaciones(
++    roles, especialidades, id_rol_principal = await _validar_asignaciones(
+         db, id_clinica, datos
+     )
+     try:
+@@ -867,8 +802,7 @@
+ 
+         roles_antes = await _roles_asignados(db, link.id_vinculacion)
+         especialidades_antes = await _especialidades_asignadas(db, link.id_vinculacion)
+-        sedes_antes = await _sedes_asignadas(db, link.id_vinculacion)
+-        antes = _snapshot_asignaciones(roles_antes, especialidades_antes, sedes_antes)
++        antes = _snapshot_asignaciones(roles_antes, especialidades_antes)
+ 
+         await db.execute(
+             delete(VinculacionMedicoRol).where(
+@@ -878,11 +812,6 @@
+         await db.execute(
+             delete(VinculacionMedicoEspecialidad).where(
+                 VinculacionMedicoEspecialidad.id_vinculacion == link.id_vinculacion
+-            )
+-        )
+-        await db.execute(
+-            delete(VinculacionMedicoSede).where(
+-                VinculacionMedicoSede.id_vinculacion == link.id_vinculacion
+             )
+         )
+         await _crear_asignaciones(
+@@ -892,16 +821,12 @@
+             especialidades,
+             id_rol_principal,
+             datos,
+-            sedes,
+         )
+         link.row_version = int(link.row_version) + 1
+ 
+         roles_despues = await _roles_asignados(db, link.id_vinculacion)
+         especialidades_despues = await _especialidades_asignadas(db, link.id_vinculacion)
+-        sedes_despues = await _sedes_asignadas(db, link.id_vinculacion)
+-        despues = _snapshot_asignaciones(
+-            roles_despues, especialidades_despues, sedes_despues
+-        )
++        despues = _snapshot_asignaciones(roles_despues, especialidades_despues)
+ 
+         await _registrar_historial(
+             db,
+@@ -917,7 +842,7 @@
+             id_clinica=id_clinica,
+             accion="ACTUALIZAR_ASIGNACIONES_VINCULO",
+             id_vinculacion=link.id_vinculacion,
+-            descripcion="Reemplazo atómico de roles, especialidades y sedes del vínculo",
++            descripcion="Reemplazo atómico de roles y especialidades del vínculo",
+             anteriores=antes,
+             nuevos=despues,
+             direccion_ip=direccion_ip,
+@@ -932,7 +857,6 @@
+             medicos.get(link.id_usuario),
+             roles_despues,
+             especialidades_despues,
+-            sedes_despues,
+         )
+     except IntegrityError:
+         await db.rollback()
+@@ -1019,14 +943,12 @@
+         medicos = await _cargar_medicos(db, [link.id_usuario])
+         roles = await _roles_asignados(db, link.id_vinculacion)
+         especialidades = await _especialidades_asignadas(db, link.id_vinculacion)
+-        sedes = await _sedes_asignadas(db, link.id_vinculacion)
+         return _respuesta_vinculacion(
+             link,
+             usuarios.get(link.id_usuario),
+             medicos.get(link.id_usuario),
+             roles,
+             especialidades,
+-            sedes,
+         )
+     except HTTPException:
+         await db.rollback()
+@@ -1104,19 +1026,13 @@
+     usuario_db = usuarios.get(usuario.id_usuario)
+     medicos = await _cargar_medicos(db, [usuario.id_usuario])
+     asignaciones = await _asignaciones_por_vinculacion(db, ids)
+-    sedes_asignadas = await _sedes_por_vinculacion(db, ids)
+     medico = medicos.get(usuario.id_usuario)
+     items = []
+     for link in links:
+         roles, especialidades = asignaciones.get(link.id_vinculacion, ([], []))
+         items.append(
+             _respuesta_vinculacion(
+-                link,
+-                usuario_db or usuario,
+-                medico,
+-                roles,
+-                especialidades,
+-                sedes_asignadas.get(link.id_vinculacion, []),
++                link, usuario_db or usuario, medico, roles, especialidades
+             )
+         )
+     return {"total": total, "page": page, "per_page": per_page, "items": items}
+@@ -1189,14 +1105,12 @@
+         medicos = await _cargar_medicos(db, [actor.id_usuario])
+         roles = await _roles_asignados(db, link.id_vinculacion)
+         especialidades = await _especialidades_asignadas(db, link.id_vinculacion)
+-        sedes = await _sedes_asignadas(db, link.id_vinculacion)
+         return _respuesta_vinculacion(
+             link,
+             actor,
+             medicos.get(actor.id_usuario),
+             roles,
+             especialidades,
+-            sedes,
+         )
+     except HTTPException:
+         await db.rollback()
+--- a/backend_Telemedicina/app/modules/appointments/doctor_profile/router.py
++++ b/backend_Telemedicina/app/modules/appointments/doctor_profile/router.py
+@@ -1,13 +1,8 @@
+ from typing import List, Optional
+-from fastapi import APIRouter, Depends, Query, Request, status
++from fastapi import APIRouter, Depends, Query, status
+ from sqlalchemy.orm import Session
+ from app.core.database import get_db
+-from app.modules.auth.dependencies import (
+-    get_current_tenant_id_opcional,
+-    get_current_user,
+-    get_required_tenant_id,
+-    require_admin,
+-)
++from app.modules.auth.dependencies import get_current_user, get_required_tenant_id, require_admin
+ from app.modules.auth.models import Usuario
+ from app.modules.appointments.doctor_entity_links.dependencies import (
+     require_active_medical_link,
+@@ -25,28 +20,10 @@
+     MedicoUpdate,
+ )
+ 
+-def _guard_vinculo_activo(request: Request, db: Session = Depends(get_db),
+-                          current_user: Usuario = Depends(get_current_user)) -> Usuario:
+-    """Exige vínculo CU29 activo, salvo para consultar el propio perfil.
+-
+-    ``/medicos/me`` se llama justo después del login (y durante el polling del
+-    frontend). Un médico con invitación pendiente todavía no tiene vínculo
+-    ACTIVO, pero sí debe poder leer su propio perfil para llegar a la bandeja
+-    donde acepta la invitación.
+-    """
+-    if request.url.path.rstrip("/").endswith("/medicos/me"):
+-        return current_user
+-    return require_active_medical_link(
+-        x_tenant_id=request.headers.get("X-Tenant-ID"),
+-        db=db,
+-        current_user=current_user,
+-    )
+-
+-
+ router = APIRouter(
+     prefix="/medicos",
+     tags=["Médicos (CU04)"],
+-    dependencies=[Depends(_guard_vinculo_activo)],
++    dependencies=[Depends(require_active_medical_link)],
+ )
+ router_especialidades = APIRouter(prefix="/especialidades", tags=["Especialidades (CU04)"])
+ 
+@@ -73,8 +50,8 @@
+ )
+ def obtener_mi_perfil(
+     db: Session = Depends(get_db),
+-    current_user: Usuario = Depends(get_current_user),
+-    tenant_id: Optional[int] = Depends(get_current_tenant_id_opcional),
++    current_user: Usuario = Depends(require_active_medical_link),
++    tenant_id: int = Depends(get_required_tenant_id),
+ ):
+     return service.obtener_medico_por_usuario(db, current_user.id_usuario, current_tenant_id=tenant_id)
+ 
+--- a/backend_Telemedicina/app/modules/appointments/lista_espera/service.py
++++ b/backend_Telemedicina/app/modules/appointments/lista_espera/service.py
+@@ -269,18 +269,11 @@
+     )
+     db.add(
+         Notificacion(
+-            id_clinica=entrada.id_clinica,
+             id_usuario=paciente.id_usuario,
+-            rol_destinatario="PACIENTE",
+             tipo="TURNO_REASIGNADO",
+-            categoria="CITAS",
+             canal="PUSH",
+-            canal_badge="Push",
+             titulo=titulo,
+             mensaje=mensaje,
+-            recurso_tipo="LISTA_ESPERA",
+-            recurso_id=str(entrada.id_lista_espera),
+-            enlace_accion="/lista-espera",
+             estado="PENDIENTE",
+         )
+     )
+@@ -299,73 +292,6 @@
+         )
+     except Exception as exc:  # El push nunca bloquea la reasignacion.
+         logger.warning("Push CU07 omitido para la inscripcion %s: %s", entrada.id_lista_espera, exc)
+-
+-
+-def _notificar_respuesta(
+-    db: Session,
+-    entrada: ListaEspera,
+-    cita: Optional[Cita],
+-    *,
+-    confirmada: bool,
+-) -> None:
+-    """Registra y envía el aviso cuando el paciente acepta o rechaza el turno.
+-
+-    La bandeja de CU20 consulta la tabla `notificaciones`, así que este registro
+-    hace aparecer el heads-up en la APK aunque el proveedor FCM no esté disponible.
+-    """
+-    paciente = db.get(Paciente, entrada.id_paciente)
+-    if paciente is None or paciente.id_usuario is None:
+-        return
+-
+-    medico = db.get(Medico, cita.id_medico) if cita is not None else None
+-    nombre_medico = _nombre_medico(medico) or "el especialista"
+-    fecha = cita.fecha_cita.isoformat() if cita is not None and cita.fecha_cita else ""
+-    hora = _hora_str(cita.hora_inicio) if cita is not None else ""
+-
+-    if confirmada:
+-        tipo = "TURNO_CONFIRMADO"
+-        titulo = "Turno confirmado"
+-        mensaje = f"Confirmaste tu turno con {nombre_medico} el {fecha} a las {hora}."
+-    else:
+-        tipo = "TURNO_RECHAZADO"
+-        titulo = "Turno rechazado"
+-        mensaje = (
+-            f"Rechazaste el turno con {nombre_medico} el {fecha} a las {hora}. "
+-            "El cupo se ofrecerá al siguiente paciente."
+-        )
+-
+-    db.add(
+-        Notificacion(
+-            id_clinica=entrada.id_clinica,
+-            id_usuario=paciente.id_usuario,
+-            rol_destinatario="PACIENTE",
+-            tipo=tipo,
+-            categoria="CITAS",
+-            canal="PUSH",
+-            canal_badge="Push",
+-            titulo=titulo,
+-            mensaje=mensaje,
+-            recurso_tipo="LISTA_ESPERA",
+-            recurso_id=str(entrada.id_lista_espera),
+-            enlace_accion="/lista-espera",
+-            estado="PENDIENTE",
+-        )
+-    )
+-    try:
+-        enviar_push_usuario(
+-            db,
+-            paciente.id_usuario,
+-            entrada.id_clinica,
+-            titulo,
+-            mensaje,
+-            {
+-                "tipo": tipo,
+-                "id_lista_espera": entrada.id_lista_espera,
+-                "id_cita": cita.id_cita if cita is not None else "",
+-            },
+-        )
+-    except Exception as exc:  # El push nunca bloquea la respuesta del paciente.
+-        logger.warning("Push CU07 omitido para la respuesta %s: %s", entrada.id_lista_espera, exc)
+ 
+ 
+ def _crear_oferta(
+@@ -567,7 +493,6 @@
+     cita.estado = "CONFIRMADA"
+     entrada.estado = "CONFIRMADO"
+     entrada.fecha_respuesta = _ahora()
+-    _notificar_respuesta(db, entrada, cita, confirmada=True)
+     db.commit()
+     db.refresh(entrada)
+     _posiciones(db, tenant_id, [entrada])
+@@ -595,7 +520,6 @@
+ 
+     entrada.estado = "RECHAZADO"
+     entrada.fecha_respuesta = _ahora()
+-    _notificar_respuesta(db, entrada, cita, confirmada=False)
+     db.commit()
+     db.refresh(entrada)
+ 
+--- a/backend_Telemedicina/app/modules/auth/dependencies.py
++++ b/backend_Telemedicina/app/modules/auth/dependencies.py
+@@ -120,38 +120,6 @@
+     if current_user is None:
+         return None
+     contexto = _resolver_contexto_medico(db, current_user, x_tenant_id)
+-    if contexto is not None:
+-        return int(contexto.link.id_clinica)
+-    if current_user.id_clinica is not None:
+-        return current_user.id_clinica
+-    if x_tenant_id:
+-        try:
+-            return int(x_tenant_id)
+-        except ValueError:
+-            return None
+-    return None
+-
+-
+-def get_current_tenant_id_opcional(
+-    x_tenant_id: Optional[str] = Header(None, alias="X-Tenant-ID"),
+-    current_user: Optional[Usuario] = Depends(get_current_user),
+-    db: Session = Depends(get_db),
+-) -> Optional[int]:
+-    """Tenant para consultas personales, tolerante con vínculos CU29 no activos.
+-
+-    Un médico invitado (vínculo INVITADO/SUSPENDIDO) todavía no tiene contexto
+-    clínico, pero sí debe poder cargar su bandeja de notificaciones y registrar
+-    dispositivos. Si no hay vínculo activo se devuelve ``None`` y los servicios
+-    filtran únicamente por ``id_usuario``.
+-    """
+-    if current_user is None:
+-        return None
+-    try:
+-        contexto = _resolver_contexto_medico(db, current_user, x_tenant_id)
+-    except HTTPException as exc:
+-        if exc.status_code == status.HTTP_403_FORBIDDEN:
+-            return None
+-        raise
+     if contexto is not None:
+         return int(contexto.link.id_clinica)
+     if current_user.id_clinica is not None:
+--- a/backend_Telemedicina/app/modules/communications/notificaciones/router.py
++++ b/backend_Telemedicina/app/modules/communications/notificaciones/router.py
+@@ -11,7 +11,7 @@
+ from sqlalchemy.orm import Session
+ 
+ from app.core.database import get_db
+-from app.modules.auth.dependencies import get_current_tenant_id_opcional, get_current_user
++from app.modules.auth.dependencies import get_current_tenant_id, get_current_user
+ from app.modules.auth.models import Usuario
+ from app.modules.communications.notificaciones.schemas import (
+     DispositivoDTO,
+@@ -50,7 +50,7 @@
+ def registrar_web_push(
+     dto: WebPushSubscripcionDTO,
+     usuario: Usuario = Depends(get_current_user),
+-    id_clinica: Optional[int] = Depends(get_current_tenant_id_opcional),
++    id_clinica: Optional[int] = Depends(get_current_tenant_id),
+     db: Session = Depends(get_db),
+ ):
+     srv = NotificacionService(db)
+@@ -73,7 +73,7 @@
+ def registrar_dispositivo(
+     payload: Dict[str, Any] = Body(...),
+     usuario: Usuario = Depends(get_current_user),
+-    id_clinica: Optional[int] = Depends(get_current_tenant_id_opcional),
++    id_clinica: Optional[int] = Depends(get_current_tenant_id),
+     db: Session = Depends(get_db),
+ ):
+     # Compatibilidad con el contrato CU19 ({token, plataforma}) usado por pagos móvil
+@@ -130,7 +130,7 @@
+ def revocar_dispositivo(
+     dispositivo_id: str,
+     usuario: Usuario = Depends(get_current_user),
+-    id_clinica: Optional[int] = Depends(get_current_tenant_id_opcional),
++    id_clinica: Optional[int] = Depends(get_current_tenant_id),
+     db: Session = Depends(get_db),
+ ):
+     revocados = NotificacionService(db).revocar_dispositivo(
+@@ -163,7 +163,7 @@
+     solo_no_leidas: bool = Query(default=False),
+     limite: int = Query(default=50, ge=1, le=200),
+     usuario: Usuario = Depends(get_current_user),
+-    id_clinica: Optional[int] = Depends(get_current_tenant_id_opcional),
++    id_clinica: Optional[int] = Depends(get_current_tenant_id),
+     db: Session = Depends(get_db),
+ ):
+     return NotificacionService(db).listar_bandeja(
+@@ -182,7 +182,7 @@
+ )
+ def obtener_resumen_no_leidas(
+     usuario: Usuario = Depends(get_current_user),
+-    id_clinica: Optional[int] = Depends(get_current_tenant_id_opcional),
++    id_clinica: Optional[int] = Depends(get_current_tenant_id),
+     db: Session = Depends(get_db),
+ ):
+     return NotificacionService(db).obtener_resumen_no_leidas(
+@@ -199,7 +199,7 @@
+ def marcar_leida(
+     id_notificacion: int,
+     usuario: Usuario = Depends(get_current_user),
+-    id_clinica: Optional[int] = Depends(get_current_tenant_id_opcional),
++    id_clinica: Optional[int] = Depends(get_current_tenant_id),
+     db: Session = Depends(get_db),
+ ):
+     res = NotificacionService(db).marcar_leida(
+@@ -218,7 +218,7 @@
+ )
+ def marcar_todas_leidas(
+     usuario: Usuario = Depends(get_current_user),
+-    id_clinica: Optional[int] = Depends(get_current_tenant_id_opcional),
++    id_clinica: Optional[int] = Depends(get_current_tenant_id),
+     db: Session = Depends(get_db),
+ ):
+     count = NotificacionService(db).marcar_todas_leidas(
+@@ -265,7 +265,7 @@
+ def emitir_notificacion_endpoint(
+     cmd: EmisionNotificacionCommand,
+     usuario: Usuario = Depends(get_current_user),
+-    id_clinica: Optional[int] = Depends(get_current_tenant_id_opcional),
++    id_clinica: Optional[int] = Depends(get_current_tenant_id),
+     db: Session = Depends(get_db),
+ ):
+     rol = (usuario.rol or "").upper()
+--- a/backend_Telemedicina/app/modules/tenants/subscription_changes/access.py
++++ b/backend_Telemedicina/app/modules/tenants/subscription_changes/access.py
+@@ -7,15 +7,6 @@
+ 
+ CLINICAL_MODULES = ('app.modules.medical_records.', 'app.modules.appointments.',
+                     'app.modules.analytics.', 'app.modules.communications.')
+-
+-# Estas rutas son de contexto personal / autogestión: un médico con vínculo
+-# INVITADO o SUSPENDIDO debe poder cargarlas para aceptar/rechazar invitaciones
+-# y consultar su bandeja. El gate de suscripción no debe bloquearlas.
+-SELF_SERVICE_MODULES = (
+-    'app.modules.appointments.doctor_entity_links.router',
+-    'app.modules.appointments.doctor_profile.router',
+-    'app.modules.communications.notificaciones.router',
+-)
+ 
+ 
+ def assert_clinical_access(db, tenant_id, now=None):
+@@ -43,10 +34,7 @@
+ 
+ def check_authenticated_endpoint(db, user, connection):
+     endpoint = connection.scope.get('endpoint')
+-    endpoint_module = getattr(endpoint, '__module__', '')
+-    if endpoint_module.startswith(SELF_SERVICE_MODULES):
+-        return
+-    if not endpoint_module.startswith(CLINICAL_MODULES):
++    if not getattr(endpoint, '__module__', '').startswith(CLINICAL_MODULES):
+         return
+     tenant_id = user.id_clinica
+     if tenant_id is None:
+--- a/backend_Telemedicina/requirements.txt
++++ b/backend_Telemedicina/requirements.txt
+@@ -17,8 +17,7 @@
+ uvicorn==0.52.4
+ 
+ # ORM & Migraciones
+-sqlalchemy[asyncio]>=2.0.0,<2.2
+-greenlet>=3.0
++sqlalchemy>=2.0.0
+ alembic>=1.13.0
+ 
+ # Variables de entorno y configuración
+--- a/backend_Telemedicina/scripts/seed_demo_data.py
++++ b/backend_Telemedicina/scripts/seed_demo_data.py
+@@ -23,7 +23,6 @@
+     BloqueoAgenda,
+     Cita,
+ )
+-from app.modules.tenants.models import Sede
+ from app.modules.medical_records.fichas.models import FichaClinica
+ from app.modules.medical_records.hce.models import HistoriaClinica, Consulta, Diagnostico
+ from app.modules.medical_records.clinical_documents.models import DocumentoClinico
+@@ -158,37 +157,6 @@
+ 
+         db.flush()
+         _resync_pk_sequence(db, "clinicas", "id_clinica")
+-
+-        # -------------------------------------------------------------
+-        # 1b. Sedes (catálogo institucional, base para asignar sedes en CU29)
+-        # -------------------------------------------------------------
+-        print("\n[1b/10] Verificando Sedes por Clínica...")
+-        sedes_demo = [
+-            (1, "Sede Central", "Av. Cañoto esq. México #450, Santa Cruz"),
+-            (1, "Sede Norte", "Av. Banzer Km 5.5 #120, Santa Cruz"),
+-            (2, "Sede Red Norte", "Av. Cristo Redentor Km 3, Santa Cruz"),
+-        ]
+-        for id_clinica, nombre, ubicacion in sedes_demo:
+-            sede = (
+-                db.query(Sede)
+-                .filter(Sede.id_clinica == id_clinica, Sede.nombre == nombre)
+-                .first()
+-            )
+-            if not sede:
+-                sede = Sede(
+-                    id_clinica=id_clinica,
+-                    nombre=nombre,
+-                    ubicacion=ubicacion,
+-                    activa=True,
+-                )
+-                db.add(sede)
+-                print(f"  [+] Creada sede '{nombre}' (clínica {id_clinica})")
+-            else:
+-                sede.ubicacion = ubicacion
+-                sede.activa = True
+-                print(f"  [=] Sede '{nombre}' verificada")
+-        db.flush()
+-        _resync_pk_sequence(db, "sedes", "id")
+ 
+         # -------------------------------------------------------------
+         # 2. Roles Canónicos
+@@ -344,48 +312,6 @@
+                 "id_clinica": 2,
+                 "telefono": "+591 71222222",
+             },
+-            # CU29: médicos sin clínica (pool global) que la entidad puede invitar
+-            {
+-                "correo": "medico.carlos@telemedicina.com",
+-                "password": "medico123",
+-                "nombres": "Dr. Carlos",
+-                "apellidos": "Mendoza Rojas",
+-                "id_rol": 2,
+-                "id_clinica": None,
+-                "telefono": "+591 71444444",
+-                "documento_identidad": "8123456",
+-            },
+-            {
+-                "correo": "medico.lucia@telemedicina.com",
+-                "password": "medico123",
+-                "nombres": "Dra. Lucía",
+-                "apellidos": "Fernández Castro",
+-                "id_rol": 2,
+-                "id_clinica": None,
+-                "telefono": "+591 71555555",
+-                "documento_identidad": "8234567",
+-            },
+-            {
+-                "correo": "medico.jorge@telemedicina.com",
+-                "password": "medico123",
+-                "nombres": "Dr. Jorge",
+-                "apellidos": "Salazar Peña",
+-                "id_rol": 2,
+-                "id_clinica": None,
+-                "telefono": "+591 71666666",
+-                "documento_identidad": "8345678",
+-            },
+-            # CU29: médico ya asociado a otra entidad (caso de invitación cruzada)
+-            {
+-                "correo": "medico.andrea@telemedicina.com",
+-                "password": "medico123",
+-                "nombres": "Dra. Andrea",
+-                "apellidos": "Villarroel Soria",
+-                "id_rol": 2,
+-                "id_clinica": 2,
+-                "telefono": "+591 71777777",
+-                "documento_identidad": "8456789",
+-            },
+             {
+                 "correo": "recepcion@telemedicina.com",
+                 "password": "recepcion123",
+@@ -465,7 +391,6 @@
+                     id_rol=id_rol,
+                     id_clinica=u_data["id_clinica"],
+                     telefono=u_data["telefono"],
+-                    documento_identidad=u_data.get("documento_identidad"),
+                     estado="activo",
+                 )
+                 db.add(user)
+@@ -477,8 +402,6 @@
+                 user.id_rol = id_rol
+                 user.id_clinica = u_data["id_clinica"]
+                 user.telefono = u_data["telefono"]
+-                if u_data.get("documento_identidad"):
+-                    user.documento_identidad = u_data["documento_identidad"]
+                 user.estado = "activo"
+                 print(f"  [=] Usuario actualizado: {u_data['correo']}")
+             db.flush()
+@@ -658,13 +581,6 @@
+             ("Traumatología", "Lesiones musculoesqueléticas y ortopedia"),
+             ("Neurología", "Enfermedades del sistema nervioso central y periférico"),
+             ("Oftalmología", "Salud visual y optometría clínica"),
+-            ("Medicina Interna", "Diagnóstico y manejo integral del adulto"),
+-            ("Endocrinología", "Diabetes, tiroides y trastornos hormonales"),
+-            ("Psiquiatría", "Salud mental, ansiedad, depresión y seguimiento farmacológico"),
+-            ("Urología", "Patología renal, vías urinarias y salud prostática"),
+-            ("Neumología", "Asma, EPOC e infecciones respiratorias"),
+-            ("Gastroenterología", "Patología digestiva, hepática y endoscopía"),
+-            ("Reumatología", "Enfermedades autoinmunes y articulares"),
+         ]
+ 
+         esp_map = {}
+@@ -753,96 +669,6 @@
+                 id_especialidad=esp_ped.id_especialidad,
+                 es_principal=True
+             ))
+-
+-        db.flush()
+-
+-        # Perfiles médicos adicionales para probar CU29 (invitación por
+-        # correo, asignación de roles/especialidades/sedes y cambio de
+-        # estado). Los tres primeros no tienen clínica: son candidatos
+-        # globales que cualquier entidad puede invitar; la Dra. Andrea ya
+-        # pertenece a la Red Norte, útil para el caso de invitación cruzada.
+-        medicos_cu29 = [
+-            {
+-                "correo": "medico.carlos@telemedicina.com",
+-                "matricula": "MAT-30512",
+-                "id_clinica": None,
+-                "descripcion": "Internista con enfoque en diabetes y obesidad.",
+-                "experiencia": "Hospital Obrero (2016-actualidad).",
+-                "especialidades": [("Medicina Interna", True), ("Endocrinología", False)],
+-            },
+-            {
+-                "correo": "medico.lucia@telemedicina.com",
+-                "matricula": "MAT-30688",
+-                "id_clinica": None,
+-                "descripcion": "Psiquiatra con formación en terapia cognitivo-conductual.",
+-                "experiencia": "Centro de Salud Mental Santa Cruz (2018-actualidad).",
+-                "especialidades": [("Psiquiatría", True), ("Neurología", False)],
+-            },
+-            {
+-                "correo": "medico.jorge@telemedicina.com",
+-                "matricula": "MAT-30745",
+-                "id_clinica": None,
+-                "descripcion": "Gastroenterólogo con práctica en endoscopía digestiva.",
+-                "experiencia": "Clínica Los Ángeles (2015-actualidad).",
+-                "especialidades": [("Gastroenterología", True), ("Medicina Interna", False)],
+-            },
+-            {
+-                "correo": "medico.andrea@telemedicina.com",
+-                "matricula": "MAT-30891",
+-                "id_clinica": 2,
+-                "descripcion": "Pediatra con subespecialidad en neumología infantil.",
+-                "experiencia": "Red Médica del Norte (2019-actualidad).",
+-                "especialidades": [("Pediatría", True), ("Neumología", False)],
+-            },
+-        ]
+-        for perfil in medicos_cu29:
+-            usuario_medico = user_map[perfil["correo"]]
+-            perfil_medico = (
+-                db.query(Medico)
+-                .filter(Medico.id_usuario == usuario_medico.id_usuario)
+-                .first()
+-            )
+-            if not perfil_medico:
+-                perfil_medico = Medico(
+-                    id_usuario=usuario_medico.id_usuario,
+-                    id_clinica=perfil["id_clinica"],
+-                    matricula_profesional=perfil["matricula"],
+-                    descripcion_profesional=perfil["descripcion"],
+-                    experiencia=perfil["experiencia"],
+-                    estado="activo",
+-                )
+-                db.add(perfil_medico)
+-                print(
+-                    "  [+] Creado perfil médico: "
+-                    f"{usuario_medico.nombres} {usuario_medico.apellidos}"
+-                )
+-            else:
+-                perfil_medico.id_clinica = perfil["id_clinica"]
+-                perfil_medico.matricula_profesional = perfil["matricula"]
+-                perfil_medico.descripcion_profesional = perfil["descripcion"]
+-                perfil_medico.experiencia = perfil["experiencia"]
+-                perfil_medico.estado = "activo"
+-                print(
+-                    "  [=] Perfil médico verificado: "
+-                    f"{usuario_medico.nombres} {usuario_medico.apellidos}"
+-                )
+-            db.flush()
+-
+-            for esp_nombre, es_principal in perfil["especialidades"]:
+-                esp = esp_map[esp_nombre]
+-                asoc = db.query(MedicoEspecialidad).filter(
+-                    MedicoEspecialidad.id_medico == perfil_medico.id_medico,
+-                    MedicoEspecialidad.id_especialidad == esp.id_especialidad,
+-                ).first()
+-                if not asoc:
+-                    db.add(MedicoEspecialidad(
+-                        id_medico=perfil_medico.id_medico,
+-                        id_especialidad=esp.id_especialidad,
+-                        es_principal=es_principal,
+-                    ))
+-                else:
+-                    asoc.es_principal = es_principal
+-            db.flush()
+ 
+         db.flush()
+ 
+--- a/backend_Telemedicina/tests/test_cu07_lista_espera.py
++++ b/backend_Telemedicina/tests/test_cu07_lista_espera.py
+@@ -158,13 +158,6 @@
+         with self.SessionLocal() as db:
+             return db.execute(text("SELECT id_usuario,tipo,estado FROM notificaciones")).all()
+ 
+-    def _notificaciones_detalle(self):
+-        with self.SessionLocal() as db:
+-            return db.execute(text(
+-                "SELECT id_usuario,tipo,categoria,recurso_tipo,enlace_accion "
+-                "FROM notificaciones ORDER BY id_notificacion"
+-            )).all()
+-
+     def _citas(self):
+         with self.SessionLocal() as db:
+             return db.execute(text("SELECT id_cita,id_paciente,estado,hora_inicio FROM citas ORDER BY id_cita")).all()
+@@ -268,15 +261,6 @@
+             ), {"id": response.json()["id_cita_ofrecida"]}).one()
+             self.assertEqual(cita.estado, "CONFIRMADA")
+ 
+-        avisos = self._notificaciones_detalle()
+-        self.assertEqual(len(avisos), 2)  # ofrecimiento + confirmación
+-        confirmado = [a for a in avisos if a.tipo == "TURNO_CONFIRMADO"]
+-        self.assertEqual(len(confirmado), 1)
+-        self.assertEqual(confirmado[0].id_usuario, 4)
+-        self.assertEqual(confirmado[0].categoria, "CITAS")
+-        self.assertEqual(confirmado[0].recurso_tipo, "LISTA_ESPERA")
+-        self.assertEqual(confirmado[0].enlace_accion, "/lista-espera")
+-
+     def test_rechazar_ofrece_al_siguiente(self):
+         self._as(3)
+         primera = self.client.post(PREFIX, json={
+@@ -300,15 +284,6 @@
+             ), {"id": segunda["id_lista_espera"]}).one()
+             self.assertEqual(siguiente.estado, "OFRECIDO")
+             self.assertIsNotNone(siguiente.id_cita_ofrecida)
+-
+-        avisos = self._notificaciones_detalle()
+-        tipos = [a.tipo for a in avisos]
+-        self.assertIn("TURNO_RECHAZADO", tipos)
+-        self.assertIn("TURNO_REASIGNADO", tipos)
+-        rechazo = [a for a in avisos if a.tipo == "TURNO_RECHAZADO"][0]
+-        self.assertEqual(rechazo.id_usuario, 6)  # paciente 41 -> usuario 6
+-        self.assertEqual(rechazo.categoria, "CITAS")
+-        self.assertEqual(rechazo.enlace_accion, "/lista-espera")
+ 
+     # --- Liberacion de bloqueo --------------------------------------------
+     def test_liberacion_de_bloqueo_ofrece_el_cupo(self):
+--- a/backend_Telemedicina/tests/test_cu29_doctor_entity_links.py
++++ b/backend_Telemedicina/tests/test_cu29_doctor_entity_links.py
+@@ -25,7 +25,6 @@
+     VinculacionMedicoEntidad,
+     VinculacionMedicoEspecialidad,
+     VinculacionMedicoRol,
+-    VinculacionMedicoSede,
+ )
+ from app.modules.appointments.models import (
+     Cita,
+@@ -46,7 +45,6 @@
+     Usuario,
+ )
+ from app.modules.auth.service import authenticate_user
+-from app.modules.tenants.models import Sede
+ from app.modules.tenants.temporary_credentials import user_must_change_password
+ 
+ API = "/api/v1/medicos/vinculaciones"
+@@ -320,31 +318,6 @@
+                 MedicoEspecialidad(
+                     id_medico=1, id_especialidad=1, es_principal=True
+                 )
+-            )
+-            db.add_all(
+-                [
+-                    Sede(
+-                        id=1,
+-                        id_clinica=1,
+-                        nombre="Sede Central",
+-                        ubicacion="Centro",
+-                        activa=True,
+-                    ),
+-                    Sede(
+-                        id=2,
+-                        id_clinica=2,
+-                        nombre="Sede Dos",
+-                        ubicacion="Norte",
+-                        activa=True,
+-                    ),
+-                    Sede(
+-                        id=3,
+-                        id_clinica=1,
+-                        nombre="Sede Inactiva",
+-                        ubicacion="Sur",
+-                        activa=False,
+-                    ),
+-                ]
+             )
+             db.commit()
+ 
+@@ -594,14 +567,8 @@
+         )
+         self.assertIn("inactiva", especialidad_inactiva.text)
+ 
+-        sede_inexistente = self._crear_existente(7, sedes=[99], expected=422)
+-        self.assertIn("no existen", sede_inexistente.text)
+-
+-        sede_otra_entidad = self._crear_existente(7, sedes=[2], expected=422)
+-        self.assertIn("otra entidad", sede_otra_entidad.text)
+-
+-        sede_inactiva = self._crear_existente(7, sedes=[3], expected=422)
+-        self.assertIn("inactiva", sede_inactiva.text)
++        sedes = self._crear_existente(7, sedes=[1], expected=422)
++        self.assertIn("CU33", sedes.text)
+ 
+         # Rol principal duplicado en especialidades.
+         dos_principales = self._crear_existente(
+@@ -741,59 +708,6 @@
+         self.assertIn("medicos:read", data["permisos"])
+         self.assertIn("consultas:write", data["permisos"])
+         self.assertNotIn("inactivo:test", data["permisos"])
+-
+-    def test_asignacion_de_sedes_por_vinculo(self):
+-        creada = self._crear_existente(7, sedes=[1])
+-        id_link = creada.json()["vinculacion"]["id_vinculacion"]
+-        detalle = self._detalle(id_link)
+-        self.assertEqual(detalle.status_code, 200, detalle.text)
+-        self.assertEqual(detalle.json()["vinculacion"]["sedes"], [1])
+-
+-        self._as_user(1)
+-        sin_sedes = self.client.put(
+-            f"{API}/{id_link}/asignaciones",
+-            json={
+-                "roles": [2],
+-                "id_rol_principal": 2,
+-                "especialidades": [],
+-                "sedes": [],
+-                "row_version": 1,
+-            },
+-        )
+-        self.assertEqual(sin_sedes.status_code, 200, sin_sedes.text)
+-        self.assertEqual(sin_sedes.json()["sedes"], [])
+-
+-        con_sedes = self.client.put(
+-            f"{API}/{id_link}/asignaciones",
+-            json={
+-                "roles": [2],
+-                "id_rol_principal": 2,
+-                "especialidades": [],
+-                "sedes": [1],
+-                "row_version": 2,
+-            },
+-        )
+-        self.assertEqual(con_sedes.status_code, 200, con_sedes.text)
+-        self.assertEqual(con_sedes.json()["sedes"], [1])
+-        self.assertEqual(con_sedes.json()["row_version"], 3)
+-
+-        detalle = self._detalle(id_link)
+-        asignaciones = [
+-            evento
+-            for evento in detalle.json()["historial"]
+-            if evento["tipo_evento"] == "ASIGNACIONES"
+-        ]
+-        self.assertEqual(len(asignaciones), 2)
+-        self.assertEqual(asignaciones[-1]["datos"]["despues"]["sedes"], [1])
+-        self.assertEqual(asignaciones[-1]["datos"]["antes"]["sedes"], [])
+-
+-        with self.SessionLocal() as db:
+-            filas = db.scalars(
+-                select(VinculacionMedicoSede).where(
+-                    VinculacionMedicoSede.id_vinculacion == id_link
+-                )
+-            ).all()
+-            self.assertEqual([fila.id_sede for fila in filas], [1])
+ 
+     def test_no_se_permite_mas_de_un_rol_principal(self):
+         creada = self._crear_existente(7)

@@ -1,0 +1,65 @@
+<fieldset class="grid grid-cols-1 gap-3 sm:grid-cols-3" [disabled]="readonly()">
+  <label>Nombre original
+    <input class="w-full rounded border p-1.5" maxlength="200" [ngModel]="row().nombre_original"
+           (ngModelChange)="update('nombre_original', $event)" />
+  </label>
+  <label>Parámetro normalizado
+    <select class="w-full rounded border p-1.5" [ngModel]="row().parametro" (ngModelChange)="update('parametro', $event)">
+      <option [ngValue]="null">Fuera del catálogo</option>
+      @for (parameter of parameters; track parameter[0]) { <option [ngValue]="parameter[0]">{{ parameter[1] }}</option> }
+    </select>
+  </label>
+  <label>Tipo
+    <select class="w-full rounded border p-1.5" [ngModel]="row().tipo" (ngModelChange)="update('tipo', $event)">
+      <option value="NUMERICO">Numérico</option><option value="CUALITATIVO">Cualitativo</option>
+      <option value="INTERVALO">Intervalo</option>
+    </select>
+  </label>
+  <label>Valor original
+    <input class="w-full rounded border p-1.5" maxlength="200" [ngModel]="row().valor_original"
+           (ngModelChange)="update('valor_original', $event)" />
+  </label>
+  @if (row().tipo === 'NUMERICO') {
+    <label>Valor numérico
+      <input class="w-full rounded border p-1.5" inputmode="decimal" [ngModel]="row().valor_numerico"
+             (ngModelChange)="update('valor_numerico', $event)" />
+    </label>
+    <label>Operador
+      <select class="w-full rounded border p-1.5" [ngModel]="row().operador" (ngModelChange)="update('operador', $event)">
+        <option [ngValue]="null">Exacto</option>
+        @for (operator of ['<', '>', '≤', '≥']; track operator) { <option [ngValue]="operator">{{ operator }}</option> }
+      </select>
+    </label>
+  }
+  @if (row().tipo === 'INTERVALO') {
+    <label>Límite inferior
+      <input class="w-full rounded border p-1.5" inputmode="decimal" [ngModel]="row().intervalo_min"
+             (ngModelChange)="update('intervalo_min', $event)" />
+    </label>
+    <label>Límite superior
+      <input class="w-full rounded border p-1.5" inputmode="decimal" [ngModel]="row().intervalo_max"
+             (ngModelChange)="update('intervalo_max', $event)" />
+    </label>
+  }
+  <details class="rounded border border-slate-200 p-2 sm:col-span-3">
+    <summary>Unidad, referencia y origen</summary>
+    <div class="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-3">
+      @for (field of fields; track field[0]) {
+        <label>{{ field[1] }}
+          <input class="w-full rounded border p-1.5" [type]="field[2] === 'date' ? 'date' : 'text'"
+                 [attr.inputmode]="field[2] === 'decimal' ? 'decimal' : null"
+                 [ngModel]="row()[field[0]]" (ngModelChange)="update(field[0], $event)" />
+        </label>
+      }
+      <label>Página
+        <input class="w-full rounded border p-1.5" type="number" min="1" max="5"
+               [ngModel]="row().pagina" (ngModelChange)="update('pagina', $event)" />
+      </label>
+      <p>Unidad normalizada al guardar: {{ row().unidad_normalizada ?? 'Sin equivalencia verificada' }}</p>
+    </div>
+  </details>
+  <label class="flex items-center gap-2 sm:col-span-3">
+    <input type="checkbox" [ngModel]="row().revisada" (ngModelChange)="update('revisada', $event)" />
+    Revisé esta medición con el informe
+  </label>
+</fieldset>

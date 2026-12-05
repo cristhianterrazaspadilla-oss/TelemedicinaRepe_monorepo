@@ -1,0 +1,341 @@
+--- a/frontend_Telemedicina/src/app/core/guards/admin-guards.spec.ts
++++ b/frontend_Telemedicina/src/app/core/guards/admin-guards.spec.ts
+@@ -99,14 +99,6 @@
+     };
+     expect(res.commands).toEqual(['/clinica-inactiva']);
+   });
+-
+-  it('clinicaGuard envía al médico con invitación pendiente a /mis-vinculaciones-medico', () => {
+-    currentTenant.set(makeTenant({ clinica_id: null, clinica_estado: null, rol: 'MEDICO' }));
+-    const res = runGuard(() => clinicaGuard(null as never, null as never)) as {
+-      commands: unknown[];
+-    };
+-    expect(res.commands).toEqual(['/mis-vinculaciones-medico']);
+-  });
+ });
+ 
+ describe('Guards del panel condicionado', () => {
+--- a/frontend_Telemedicina/src/app/core/guards/clinica.guard.ts
++++ b/frontend_Telemedicina/src/app/core/guards/clinica.guard.ts
+@@ -1,5 +1,6 @@
+ import { inject } from '@angular/core';
+ import { CanActivateFn, Router } from '@angular/router';
++import { normalizeAppRole } from '../models/auth.models';
+ import { TenantService } from '../services/tenant.service';
+ 
+ export const clinicaGuard: CanActivateFn = () => {
+@@ -11,12 +12,7 @@
+   }
+ 
+   const contexto = tenantService.currentTenant();
+-  const rol = (contexto?.rol || '').toUpperCase();
+-
+-  // `clinica_id: null` con rol médico significa "invitación CU29 pendiente",
+-  // no "clínica suspendida". Llevarlo a /clinica-inactiva sería un callejón
+-  // sin salida: desde ahí no puede aceptar la invitación.
+-  if (!contexto?.clinica_id && (rol.includes('MEDIC') || rol.includes('DOCTOR'))) {
++  if (!contexto?.clinica_id && normalizeAppRole(contexto?.rol) === 'doctor') {
+     return router.createUrlTree(['/mis-vinculaciones-medico']);
+   }
+ 
+--- a/frontend_Telemedicina/src/app/core/models/doctor-entity-link.models.ts
++++ b/frontend_Telemedicina/src/app/core/models/doctor-entity-link.models.ts
+@@ -37,14 +37,6 @@
+   es_principal: boolean;
+ }
+ 
+-/** Sede del catálogo de CU33 que puede asignarse a un vínculo. */
+-export interface DoctorEntitySede {
+-  id: number;
+-  nombre: string;
+-  ubicacion: string;
+-  activa: boolean;
+-}
+-
+ export interface DoctorEntityAssignments {
+   roles: number[];
+   id_rol_principal: number;
+@@ -52,6 +44,7 @@
+     id_especialidad: number;
+     es_principal: boolean;
+   }>;
++  /** CU33 todavía no está disponible en el contrato desplegado. */
+   sedes: number[];
+ }
+ 
+--- a/frontend_Telemedicina/src/app/features/admin/admin-layout/admin-layout.html
++++ b/frontend_Telemedicina/src/app/features/admin/admin-layout/admin-layout.html
+@@ -157,11 +157,11 @@
+               <span>Agenda</span>
+             </a>
+ 
+-            <!-- Lista de espera (CU07) -->
++            <!-- Consulta Virtual (CU15) -->
+             @if (puedeVerListaEspera()) {
+               <a
+                 routerLink="/admin/lista-espera"
+-                routerLinkActive="panel-link-active bg-white/15 text-white font-semibold border-l-4 border-secondary-fixed shadow-xs"
++                routerLinkActive="bg-white/15 text-white font-semibold border-l-4 border-secondary-fixed shadow-xs"
+                 (click)="closeSidebar()"
+                 class="flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium text-white/80 hover:bg-white/10 hover:text-white transition-all duration-150"
+               >
+@@ -170,7 +170,6 @@
+               </a>
+             }
+ 
+-            <!-- Consulta Virtual (CU15) -->
+             <a
+               routerLink="/admin/consulta-virtual"
+               routerLinkActive="panel-link-active bg-white/15 text-white font-semibold border-l-4 border-secondary-fixed shadow-xs"
+--- a/frontend_Telemedicina/src/app/features/appointments/doctor-entity-links/admin/doctor-entity-links-admin.html
++++ b/frontend_Telemedicina/src/app/features/appointments/doctor-entity-links/admin/doctor-entity-links-admin.html
+@@ -42,7 +42,7 @@
+             <input formControlName="documento_identidad" placeholder="Documento (opcional)" class="rounded-xl border border-gray-200 px-3 py-2.5" />
+           </div>
+         }
+-        <div class="grid grid-cols-1 lg:grid-cols-3 gap-5">
++        <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
+           <fieldset class="rounded-2xl border border-gray-200 p-4 min-w-0">
+             <legend class="px-1 text-sm font-bold text-[#293954]">Roles</legend>
+             <div class="flex flex-wrap gap-3">
+@@ -56,16 +56,6 @@
+               @for (specialty of specialties(); track specialty.id_especialidad) { <label class="inline-flex items-center gap-2 text-sm"><input type="checkbox" [checked]="inviteForm.controls.especialidades.value.includes(specialty.id_especialidad)" (change)="toggleSpecialty(specialty.id_especialidad, $any($event.target).checked)" /> {{ specialty.nombre }}</label> }
+             </div>
+             <select formControlName="idEspecialidadPrincipal" class="mt-4 w-full rounded-xl border border-gray-200 px-3 py-2.5 text-sm"><option [ngValue]="0">Especialidad principal</option>@for (specialty of specialties(); track specialty.id_especialidad) { <option [ngValue]="specialty.id_especialidad">{{ specialty.nombre }}</option> }</select>
+-          </fieldset>
+-          <fieldset class="rounded-2xl border border-gray-200 p-4 min-w-0">
+-            <legend class="px-1 text-sm font-bold text-[#293954]">Sedes</legend>
+-            @if (sedes().length === 0) {
+-              <p class="text-sm text-gray-500">La entidad no tiene sedes activas configuradas.</p>
+-            } @else {
+-              <div class="flex flex-wrap gap-3">
+-                @for (sede of sedes(); track sede.id) { <label class="inline-flex items-center gap-2 text-sm"><input type="checkbox" [checked]="inviteForm.controls.sedes.value.includes(sede.id)" (change)="toggleSede(sede.id, $any($event.target).checked)" /> {{ sede.nombre }}</label> }
+-              </div>
+-            }
+           </fieldset>
+         </div>
+         <button type="submit" [disabled]="submitting()" class="rounded-xl bg-secondary text-primary px-5 py-3 text-sm font-bold disabled:opacity-60">{{ submitting() ? 'Creando...' : 'Enviar invitación' }}</button>
+@@ -129,17 +119,11 @@
+           @if (canDeactivate(link)) { <button type="button" (click)="requestAction(link, 'BAJA')" class="rounded-xl bg-rose-100 text-rose-700 px-3 py-2 text-sm font-semibold">Dar de baja</button> }
+           <button type="button" (click)="editAssignments()" class="rounded-xl bg-blue-50 text-blue-700 px-3 py-2 text-sm font-semibold">Reemplazar asignaciones</button>
+         </div>
+-        @if (link.sedes.length) { <p class="mt-3 text-sm text-gray-600">Sedes asignadas: @for (id of link.sedes; track id) { <span class="mr-1 rounded-full bg-blue-50 px-2 py-0.5 text-xs font-semibold text-blue-700">{{ sedeNombre(id) }}</span> }</p> }
+         <form [formGroup]="assignmentForm" (ngSubmit)="saveAssignments()" class="mt-5 rounded-2xl border border-gray-200 p-4 space-y-4">
+-          <h3 class="font-bold text-[#293954]">Roles, especialidades y sedes</h3>
+-          <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
++          <h3 class="font-bold text-[#293954]">Roles y especialidades</h3>
++          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+             <fieldset><legend class="text-sm font-semibold">Roles</legend>@for (role of roles(); track role.id_rol) { <label class="mr-3 inline-flex items-center gap-1 text-sm"><input type="checkbox" [checked]="assignmentForm.controls.roles.value.includes(role.id_rol)" (change)="toggleAssignmentRole(role.id_rol, $any($event.target).checked)" />{{ role.nombre }}</label> }</fieldset>
+             <fieldset><legend class="text-sm font-semibold">Especialidades</legend>@for (specialty of specialties(); track specialty.id_especialidad) { <label class="mr-3 inline-flex items-center gap-1 text-sm"><input type="checkbox" [checked]="assignmentForm.controls.especialidades.value.includes(specialty.id_especialidad)" (change)="toggleAssignmentSpecialty(specialty.id_especialidad, $any($event.target).checked)" />{{ specialty.nombre }}</label> }</fieldset>
+-            <fieldset>
+-              <legend class="text-sm font-semibold">Sedes</legend>
+-              @if (sedes().length === 0) { <p class="text-sm text-gray-500">Sin sedes activas.</p> }
+-              @for (sede of sedes(); track sede.id) { <label class="mr-3 inline-flex items-center gap-1 text-sm"><input type="checkbox" [checked]="assignmentForm.controls.sedes.value.includes(sede.id)" (change)="toggleAssignmentSede(sede.id, $any($event.target).checked)" />{{ sede.nombre }}</label> }
+-            </fieldset>
+           </div>
+           <div class="grid grid-cols-1 md:grid-cols-2 gap-3"><select formControlName="idRolPrincipal" class="rounded-xl border border-gray-200 px-3 py-2"><option [ngValue]="0">Rol principal</option>@for (role of roles(); track role.id_rol) { <option [ngValue]="role.id_rol">{{ role.nombre }}</option> }</select><select formControlName="idEspecialidadPrincipal" class="rounded-xl border border-gray-200 px-3 py-2"><option [ngValue]="0">Especialidad principal</option>@for (specialty of specialties(); track specialty.id_especialidad) { <option [ngValue]="specialty.id_especialidad">{{ specialty.nombre }}</option> }</select></div>
+           <button type="submit" [disabled]="actionLoading()" class="rounded-xl bg-primary text-white px-4 py-2.5 text-sm font-semibold disabled:opacity-60">Guardar reemplazo</button>
+--- a/frontend_Telemedicina/src/app/features/appointments/doctor-entity-links/admin/doctor-entity-links-admin.ts
++++ b/frontend_Telemedicina/src/app/features/appointments/doctor-entity-links/admin/doctor-entity-links-admin.ts
+@@ -9,14 +9,12 @@
+   DoctorEntityLinkHistory,
+   DoctorEntityLinkState,
+   DoctorEntitySearchCriterion,
+-  DoctorEntitySede,
+ } from '../../../../core/models/doctor-entity-link.models';
+ import { DoctorEntityLinkService } from '../../../../core/services/doctor-entity-link.service';
+ import { MedicoService } from '../../../../core/services/medico.service';
+ import { Role } from '../../../../core/models/role.models';
+ import { EspecialidadResponse } from '../../../../core/models/medico.models';
+ import { RolesService } from '../../../../core/services/roles.service';
+-import { ConfigurationService } from '../../../tenants/entity-configuration/services/configuration.service';
+ 
+ type AdminAction = 'SUSPENDIDO' | 'ACTIVO' | 'BAJA';
+ 
+@@ -29,13 +27,11 @@
+   private readonly linksService = inject(DoctorEntityLinkService);
+   private readonly rolesService = inject(RolesService);
+   private readonly medicosService = inject(MedicoService);
+-  private readonly configurationService = inject(ConfigurationService);
+   private readonly fb = inject(FormBuilder);
+ 
+   readonly links = signal<DoctorEntityLink[]>([]);
+   readonly roles = signal<Role[]>([]);
+   readonly specialties = signal<EspecialidadResponse[]>([]);
+-  readonly sedes = signal<DoctorEntitySede[]>([]);
+   readonly candidate = signal<DoctorEntityCandidate | null>(null);
+   readonly detail = signal<DoctorEntityLink | null>(null);
+   readonly history = signal<DoctorEntityLinkHistory[]>([]);
+@@ -65,19 +61,17 @@
+     nombres: [''], apellidos: [''], correo: ['', Validators.email], telefono: [''], documento_identidad: [''],
+     roles: [[] as number[], Validators.required], idRolPrincipal: [0, Validators.required],
+     especialidades: [[] as number[]], idEspecialidadPrincipal: [0],
+-    sedes: [[] as number[]],
+   });
+   readonly assignmentForm = this.fb.nonNullable.group({
+     roles: [[] as number[], Validators.required], idRolPrincipal: [0, Validators.required],
+     especialidades: [[] as number[]], idEspecialidadPrincipal: [0],
+-    sedes: [[] as number[]],
+   });
+   readonly actionForm = this.fb.nonNullable.group({
+     motivo: ['', [Validators.minLength(3), Validators.maxLength(500)]],
+   });
+   readonly totalPages = computed(() => Math.max(1, Math.ceil(this.total() / this.perPage)));
+ 
+-  ngOnInit(): void { this.loadCatalogs(); this.loadSedes(); this.loadLinks(); }
++  ngOnInit(): void { this.loadCatalogs(); this.loadLinks(); }
+ 
+   loadCatalogs(): void {
+     forkJoin({ roles: this.rolesService.getRoles(), specialties: this.medicosService.listarEspecialidades() }).subscribe({
+@@ -86,14 +80,6 @@
+         this.specialties.set(specialties.filter((item) => item.estado.toUpperCase() === 'ACTIVO'));
+       },
+       error: (error: unknown) => this.errorMessage.set(this.mapError(error, 'No fue posible cargar los catálogos de roles y especialidades.')),
+-    });
+-  }
+-
+-  loadSedes(): void {
+-    // Las sedes pertenecen al catálogo de CU33; si no está disponible se omite.
+-    this.configurationService.leer().subscribe({
+-      next: (configuracion) => this.sedes.set(configuracion.sedes.filter((sede) => sede.activa)),
+-      error: () => this.sedes.set([]),
+     });
+   }
+ 
+@@ -136,17 +122,6 @@
+   }
+   toggleSpecialty(id: number, checked: boolean): void {
+     const ids = this.inviteForm.controls.especialidades.value; this.selectSpecialties(checked ? [...ids, id] : ids.filter((item) => item !== id));
+-  }
+-  toggleSede(id: number, checked: boolean): void {
+-    const ids = this.inviteForm.controls.sedes.value;
+-    this.inviteForm.controls.sedes.setValue(checked ? [...ids, id] : ids.filter((item) => item !== id));
+-  }
+-  toggleAssignmentSede(id: number, checked: boolean): void {
+-    const ids = this.assignmentForm.controls.sedes.value;
+-    this.assignmentForm.controls.sedes.setValue(checked ? [...ids, id] : ids.filter((item) => item !== id));
+-  }
+-  sedeNombre(id: number): string {
+-    return this.sedes().find((sede) => sede.id === id)?.nombre ?? `Sede ${id}`;
+   }
+ 
+   invite(): void {
+@@ -170,14 +145,14 @@
+       asignaciones: {
+         roles: value.roles, id_rol_principal: value.idRolPrincipal,
+         especialidades: value.especialidades.map((id) => ({ id_especialidad: id, es_principal: id === value.idEspecialidadPrincipal })),
+-        sedes: value.sedes,
++        sedes: [],
+       },
+     };
+     this.linksService.crearVinculacion(payload).subscribe({
+       next: (response) => {
+         this.submitting.set(false); this.credential.set(response.credencial_temporal);
+         this.successMessage.set('Invitación creada correctamente.'); this.candidate.set(null);
+-        this.inviteForm.reset({ modo: 'EXISTENTE', nombres: '', apellidos: '', correo: '', telefono: '', documento_identidad: '', roles: [], idRolPrincipal: 0, especialidades: [], idEspecialidadPrincipal: 0, sedes: [] });
++        this.inviteForm.reset({ modo: 'EXISTENTE', nombres: '', apellidos: '', correo: '', telefono: '', documento_identidad: '', roles: [], idRolPrincipal: 0, especialidades: [], idEspecialidadPrincipal: 0 });
+         this.loadLinks(1);
+       },
+       error: (error: unknown) => { this.errorMessage.set(this.mapError(error, 'No fue posible crear la invitación.')); this.submitting.set(false); },
+@@ -202,7 +177,6 @@
+       idRolPrincipal: link.roles.find((role) => role.es_principal)?.id_rol ?? link.roles[0]?.id_rol ?? 0,
+       especialidades: link.especialidades.map((specialty) => specialty.id_especialidad),
+       idEspecialidadPrincipal: link.especialidades.find((specialty) => specialty.es_principal)?.id_especialidad ?? link.especialidades[0]?.id_especialidad ?? 0,
+-      sedes: link.sedes,
+     });
+   }
+   toggleAssignmentRole(id: number, checked: boolean): void {
+@@ -224,9 +198,9 @@
+     this.linksService.reemplazarAsignaciones(link.id_vinculacion, {
+       roles: value.roles, id_rol_principal: value.idRolPrincipal,
+       especialidades: value.especialidades.map((id) => ({ id_especialidad: id, es_principal: id === value.idEspecialidadPrincipal })),
+-      sedes: value.sedes, row_version: link.row_version,
++      sedes: [], row_version: link.row_version,
+     }).subscribe({
+-      next: (updated) => { this.actionLoading.set(false); this.detail.set(updated); this.successMessage.set('Roles, especialidades y sedes actualizados.'); this.loadLinks(this.page()); this.openDetail(updated); },
++      next: (updated) => { this.actionLoading.set(false); this.detail.set(updated); this.successMessage.set('Roles y especialidades actualizados.'); this.loadLinks(this.page()); this.openDetail(updated); },
+       error: (error: unknown) => { this.actionError.set(this.mapError(error, 'No fue posible reemplazar las asignaciones.')); this.actionLoading.set(false); },
+     });
+   }
+--- a/frontend_Telemedicina/src/app/features/appointments/doctor-entity-links/admin/doctor-entity-links-admin.vitest.ts
++++ b/frontend_Telemedicina/src/app/features/appointments/doctor-entity-links/admin/doctor-entity-links-admin.vitest.ts
+@@ -5,7 +5,6 @@
+ import { DoctorEntityLinkService } from '../../../../core/services/doctor-entity-link.service';
+ import { RolesService } from '../../../../core/services/roles.service';
+ import { MedicoService } from '../../../../core/services/medico.service';
+-import { ConfigurationService } from '../../../tenants/entity-configuration/services/configuration.service';
+ import { DoctorEntityLinksAdmin } from './doctor-entity-links-admin';
+ import type { DoctorEntityLink } from '../../../../core/models/doctor-entity-link.models';
+ 
+@@ -37,18 +36,6 @@
+         { provide: DoctorEntityLinkService, useValue: service },
+         { provide: RolesService, useValue: { getRoles: vi.fn(() => of([{ id_rol: 2, nombre: 'Médico', estado: 'ACTIVO' }])) } },
+         { provide: MedicoService, useValue: { listarEspecialidades: vi.fn(() => of([])) } },
+-        {
+-          provide: ConfigurationService,
+-          useValue: {
+-            leer: vi.fn(() => of({
+-              identidad: { principal: '#000', secundario: '#fff', logo: null },
+-              direccion: null,
+-              sedes: [{ id: 1, nombre: 'Sede Central', ubicacion: 'Centro', activa: true }],
+-              servicios: [],
+-              horarios: [],
+-            })),
+-          },
+-        },
+       ],
+     });
+     const component = TestBed.inject(DoctorEntityLinksAdmin);
+@@ -85,17 +72,6 @@
+     expect(component.actionError()).toContain('no se reintentará');
+   });
+ 
+-  it('envía las sedes asignadas al reemplazar asignaciones', () => {
+-    const { component, service } = setup();
+-    component.openDetail(link());
+-    component.editAssignments();
+-    component.toggleAssignmentSede(1, true);
+-    component.saveAssignments();
+-    expect(service.reemplazarAsignaciones).toHaveBeenCalledWith(1, {
+-      roles: [2], id_rol_principal: 2, especialidades: [], sedes: [1], row_version: 3,
+-    });
+-  });
+-
+   it('reemplaza las asignaciones con la versión actual', () => {
+     const { component, service } = setup();
+     component.openDetail(link());
+--- a/frontend_Telemedicina/src/app/features/appointments/doctor-entity-links/inbox/doctor-entity-links-inbox.ts
++++ b/frontend_Telemedicina/src/app/features/appointments/doctor-entity-links/inbox/doctor-entity-links-inbox.ts
+@@ -99,9 +99,6 @@
+       next: (updated) => {
+         this.actionLoading.set(null); this.successMessage.set('Invitación aceptada. El vínculo ya está activo.');
+         this.replace(updated);
+-        // Refrescar el contexto: sin esto el guard sigue viendo clinica_id null
+-        // en localStorage y "Panel Médico" vuelve a redirigir aquí.
+-        this.tenantService.loadTenantContext().subscribe();
+       },
+       error: (error: unknown) => { this.actionLoading.set(null); this.errorMessage.set(this.mapError(error, 'No fue posible aceptar la invitación.')); },
+     });
+--- a/frontend_Telemedicina/src/app/features/appointments/doctor-entity-links/inbox/doctor-entity-links-inbox.vitest.ts
++++ b/frontend_Telemedicina/src/app/features/appointments/doctor-entity-links/inbox/doctor-entity-links-inbox.vitest.ts
+@@ -48,19 +48,12 @@
+       aceptarInvitacion: vi.fn(() => of(link('ACTIVO'))),
+       rechazarInvitacion: vi.fn(),
+     };
+-    const tenantService = {
+-      selectedTenantId: signal<number | null>(null),
+-      setSelectedTenant: vi.fn(),
+-      loadTenantContext: vi.fn(() => of(null)),
+-      clearTenant: vi.fn(),
+-    };
+-    const component = setup(service, tenantService);
++    const component = setup(service);
+     expect(component.links()[0].estado).toBe('INVITADO');
+     component.accept(component.links()[0]);
+     expect(service.aceptarInvitacion).toHaveBeenCalledWith(1);
+     expect(component.links()[0].estado).toBe('ACTIVO');
+     expect(component.successMessage()).toContain('aceptada');
+-    expect(tenantService.loadTenantContext).toHaveBeenCalled();
+   });
+ 
+   it('carga las entidades con vínculo activo para el selector', () => {

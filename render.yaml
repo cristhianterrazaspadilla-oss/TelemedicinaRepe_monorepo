@@ -1,0 +1,44 @@
+services:
+  - type: web
+    name: telemedicina-repe-api
+    runtime: python
+    rootDir: backend_Telemedicina
+    buildCommand: python -m pip install -r requirements.txt
+    startCommand: python -m uvicorn app.main:app --host 0.0.0.0 --port $PORT --lifespan off
+    healthCheckPath: /
+    autoDeployTrigger: 'off'
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_SECRET_KEY
+        sync: false
+      - key: JWT_REFRESH_SECRET_KEY
+        sync: false
+      - key: JWT_RESET_SECRET_KEY
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
+      - key: CORS_ALLOW_ANY_ORIGIN
+        value: 'false'
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: AI_HELP_MODEL
+        value: gemini-3.5-flash-lite
+      - key: AI_BOOKING_MODEL
+        value: gemini-3.5-flash-lite
+      - key: AI_BOOKING_TIMEZONE
+        value: America/La_Paz
+      - key: AI_LAB_EXTRACTION_MODEL
+        value: gemini-3.5-flash-lite
+      - key: OUTBOX_ENTREGA_ACTIVA
+        value: 'false'
+      - key: OUTBOX_WORKER_ACTIVO
+        value: 'false'
+      - key: SUBSCRIPTION_CYCLE_WORKER_ENABLED
+        value: 'false'
+      - key: BILLING_CU36_WORKER_ENABLED
+        value: 'false'
+      - key: EMAIL_ENABLED
+        value: 'false'
+      - key: SMS_PROVIDER
+        value: console

@@ -1,0 +1,63 @@
+@if (visible()) {
+  <div class="assistant text-slate-900">
+    @if (!open()) {
+      <button class="rounded-full bg-sky-800 px-4 py-3 font-semibold text-white shadow-lg"
+              type="button" (click)="toggle()">Asistente</button>
+    } @else {
+      <section class="panel rounded-2xl border border-slate-200 bg-white shadow-2xl" aria-labelledby="assistant-title">
+        <header class="border-b border-slate-200 p-3">
+          <div class="flex items-center justify-between gap-2">
+            <h2 id="assistant-title" class="font-bold">Asistente</h2>
+            <button type="button" class="rounded px-2 py-1 text-sm text-slate-700 hover:bg-slate-100"
+                    (click)="toggle()">Cerrar</button>
+          </div>
+          <div class="mt-2 flex flex-wrap gap-2 text-sm">
+            <button type="button" class="rounded px-2 py-1 font-semibold text-sky-900 hover:bg-sky-50"
+                    [attr.aria-pressed]="mode() === 'help'" (click)="showHelp()">Ayuda</button>
+            @if (canBook()) {
+              <button type="button" class="rounded px-2 py-1 font-semibold text-sky-900 hover:bg-sky-50 disabled:opacity-60"
+                      [attr.aria-pressed]="mode() === 'booking'" [disabled]="busy()"
+                      (click)="startBooking()">Reservar</button>
+            }
+            <button type="button" class="rounded px-2 py-1 text-slate-700 hover:bg-slate-100"
+                    (click)="startOver()">Nueva conversación</button>
+          </div>
+        </header>
+        <div class="history bg-slate-50 p-3">
+          <div role="log" aria-label="Conversación" class="space-y-2">
+            @for (item of history(); track item) {
+              <article class="rounded-lg border border-slate-200 bg-white p-2 text-sm">
+                <p class="font-semibold">{{ item.author }}</p>
+                <p class="break-words">{{ item.text }}</p>
+                @if (item.guides?.length) {
+                  <app-help-guides [guides]="item.guides ?? []" (navigate)="navigate($event)" />
+                }
+              </article>
+            }
+          </div>
+          @if (booking(); as current) {
+            <div class="mt-2">
+              <app-booking-options [booking]="current" [busy]="busy()" (search)="search($event)"
+                                   (selectSlot)="propose($event)" (confirm)="confirm($event)" (navigate)="navigate($event)" />
+            </div>
+          }
+          @if (busy()) { <p role="status" class="mt-2 text-sm font-semibold">Procesando…</p> }
+          @if (notice()) { <p role="alert" class="mt-2 text-sm text-red-800">{{ notice() }}</p> }
+          @if (refreshAvailable()) {
+            <button type="button" class="mt-2 font-semibold text-sky-800 underline"
+                    (click)="refresh()">Actualizar disponibilidad</button>
+          }
+        </div>
+        @if (!booking()?.resultado) {
+          <form class="flex gap-2 border-t border-slate-200 p-3" (ngSubmit)="send()">
+            <input name="message" aria-label="Mensaje" placeholder="Escribe tu mensaje" maxlength="500"
+                   class="min-w-0 flex-1 rounded-lg border border-slate-400 px-2 py-2"
+                   autocomplete="off" [(ngModel)]="message" />
+            <button class="rounded-lg bg-sky-800 px-3 py-2 font-semibold text-white disabled:opacity-60"
+                    type="submit" [disabled]="busy() || !message.trim() || (mode() === 'booking' && !booking())">Enviar</button>
+          </form>
+        }
+      </section>
+    }
+  </div>
+}

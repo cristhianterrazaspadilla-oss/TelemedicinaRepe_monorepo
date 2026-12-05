@@ -1,0 +1,130 @@
+--- a/mobile_telemedicina/lib/core/notifications/push_service_android.dart
++++ b/mobile_telemedicina/lib/core/notifications/push_service_android.dart
+@@ -25,10 +25,8 @@
+   PushService._();
+   static final PushService instance = PushService._();
+ 
+-  static const String _channelId = 'telemedicina_push_v1';
+-  static const String _channelName = 'Notificaciones de Telemedicina';
+-  static const String _channelDescription =
+-      'Avisos de lista de espera, citas y pagos.';
++  static const String _channelId = 'cu19_pagos';
++  static const String _channelName = 'Pagos';
+   static const String _deviceIdKey = 'cu19_push_device_id';
+ 
+   final FlutterLocalNotificationsPlugin _local =
+@@ -77,14 +75,14 @@
+       settings: settings,
+       onDidReceiveNotificationResponse: (response) {
+         if (response.payload != null && response.payload!.isNotEmpty) {
+-          _openFromPayload(response.payload!);
++          prescriptionNavigatorKey.currentState?.pushNamed('/pagos');
+         }
+       },
+     );
+     const channel = AndroidNotificationChannel(
+       _channelId,
+       _channelName,
+-      description: _channelDescription,
++      description: 'Avisos de pagos confirmados',
+       importance: Importance.high,
+     );
+     await _local
+@@ -100,7 +98,7 @@
+       android: AndroidNotificationDetails(
+         _channelId,
+         _channelName,
+-        channelDescription: _channelDescription,
++        channelDescription: 'Avisos de pagos confirmados',
+         importance: Importance.high,
+         priority: Priority.high,
+       ),
+@@ -115,36 +113,10 @@
+   }
+ 
+   void _openFromMessage(RemoteMessage message) {
+-    _abrirRutaSegunTipo(message.data);
+-  }
+-
+-  void _openFromPayload(String payload) {
+-    try {
+-      final decoded = jsonDecode(payload);
+-      if (decoded is Map) {
+-        _abrirRutaSegunTipo(Map<dynamic, dynamic>.from(decoded));
+-        return;
+-      }
+-    } catch (_) {}
+-    prescriptionNavigatorKey.currentState?.pushNamed('/mis-citas');
+-  }
+-
+-  void _abrirRutaSegunTipo(Map<dynamic, dynamic> datos) {
+-    final tipo = (datos['tipo'] ?? '').toString().toUpperCase();
+-    final recursoTipo = (datos['recurso_tipo'] ?? '').toString().toUpperCase();
+-
+-    if (tipo == 'TURNO_REASIGNADO' ||
+-        tipo == 'TURNO_CONFIRMADO' ||
+-        tipo == 'TURNO_RECHAZADO' ||
+-        recursoTipo == 'LISTA_ESPERA') {
+-      prescriptionNavigatorKey.currentState?.pushNamed('/lista-espera');
+-      return;
++    final tipo = message.data['tipo'];
++    if (tipo == null || tipo == 'PAGO_CONFIRMADO') {
++      prescriptionNavigatorKey.currentState?.pushNamed('/pagos');
+     }
+-    if (tipo == 'PAGO_CONFIRMADO') {
+-      prescriptionNavigatorKey.currentState?.pushNamed('/pagos');
+-      return;
+-    }
+-    prescriptionNavigatorKey.currentState?.pushNamed('/mis-citas');
+   }
+ 
+   /// Registra el token FCM del dispositivo en el backend.
+--- a/mobile_telemedicina/lib/features/communications/presentation/services/notificacion_navigation_handler.dart
++++ b/mobile_telemedicina/lib/features/communications/presentation/services/notificacion_navigation_handler.dart
+@@ -49,13 +49,6 @@
+         r == 'LABORATORIO') {
+       return '/mis-documentos';
+     }
+-    // CU07: ofrecimiento, confirmación y rechazo de turnos de lista de espera.
+-    if (t == 'TURNO_REASIGNADO' ||
+-        t == 'TURNO_CONFIRMADO' ||
+-        t == 'TURNO_RECHAZADO' ||
+-        r == 'LISTA_ESPERA') {
+-      return '/lista-espera';
+-    }
+     if (rol == 'medico' || rol == 'doctor') {
+       return '/appointments';
+     }
+--- a/mobile_telemedicina/test/features/communications/notificacion_test.dart
++++ b/mobile_telemedicina/test/features/communications/notificacion_test.dart
+@@ -172,30 +172,6 @@
+       expect(find.byKey(const Key('notif_unread_dot_1')), findsNothing);
+     });
+ 
+-    test('Notificaciones CU07 abren la lista de espera', () {
+-      for (final tipo in [
+-        'TURNO_REASIGNADO',
+-        'TURNO_CONFIRMADO',
+-        'TURNO_RECHAZADO',
+-      ]) {
+-        expect(
+-          NotificacionNavigationHandler.resolverRuta(
+-            tipo: tipo,
+-            rolUsuario: 'paciente',
+-          ),
+-          '/lista-espera',
+-        );
+-      }
+-      expect(
+-        NotificacionNavigationHandler.resolverRuta(
+-          tipo: 'SISTEMA',
+-          recursoTipo: 'LISTA_ESPERA',
+-          rolUsuario: 'paciente',
+-        ),
+-        '/lista-espera',
+-      );
+-    });
+-
+     testWidgets('NotificacionNavigationHandler exige sesión activa y redirige a /login',
+         (tester) async {
+       NotificacionNavigationHandler.limpiarPendiente();

@@ -1,0 +1,77 @@
+<main class="mx-auto max-w-6xl space-y-4 p-5">
+  <a class="text-sky-800 underline" [routerLink]="['/admin/pacientes', patient(), 'hce']">Volver a historia clínica</a>
+  <h1 class="text-2xl font-semibold text-slate-900">Evolución de laboratorio</h1>
+  <section class="flex flex-wrap gap-4 rounded-xl border border-slate-200 bg-white p-4" aria-label="Filtros">
+    <label>Parámetro
+      <select class="block rounded border p-2" [ngModel]="filters().parametro" (ngModelChange)="filter('parametro', $event)">
+        <option value="">Todos</option>
+        @for (option of parameters; track option[0]) {
+          <option [value]="option[0]">{{ option[1] }}</option>
+        }
+      </select>
+    </label>
+    <label>Desde<input class="block rounded border p-2" type="date" [ngModel]="filters().desde"
+                      (ngModelChange)="filter('desde', $event)" /></label>
+    <label>Hasta<input class="block rounded border p-2" type="date" [ngModel]="filters().hasta"
+                      (ngModelChange)="filter('hasta', $event)" /></label>
+  </section>
+  @if (loading()) { <p role="status">Cargando mediciones…</p> }
+  @if (error()) { <p role="alert" class="text-red-800">{{ error() }}</p> }
+  @if (data(); as value) {
+    @for (notice of value.avisos; track notice) { <p class="text-sm text-slate-700">{{ notice }}</p> }
+    @if (series().length) {
+      <section class="rounded-xl border border-slate-200 bg-white p-4" aria-label="Gráfica">
+        @if (units().length > 1) {
+          <label>Unidad de la gráfica
+            <select class="rounded border p-1.5" [ngModel]="series()[0].unidad" (ngModelChange)="unit.set($event)">
+              @for (option of units(); track option) { <option [value]="option">{{ option }}</option> }
+            </select>
+          </label>
+        }
+        <div class="relative mt-3 h-72">
+          <canvas #graph role="img" aria-label="Gráfica de mediciones exactas. Los mismos datos están disponibles en la tabla."></canvas>
+        </div>
+        @for (item of series(); track $index) {
+          @if (item.diferencia !== null) {
+            <p class="text-sm">Diferencia entre los dos últimos puntos de {{ item.muestra }} · {{ item.metodo }}
+               {{ item.diferencia }} {{ item.unidad }}</p>
+          }
+        }
+      </section>
+    }
+    @if (selected(); as point) {
+      <section class="rounded-xl border border-sky-300 bg-sky-50 p-4" aria-label="Detalle de medición" aria-live="polite">
+        <h2 class="font-semibold">{{ point.fila.nombre_original }} · {{ point.fecha | date:'dd/MM/yyyy':'UTC' }}</h2>
+        <p>{{ point.fila.valor_original }} {{ point.fila.unidad_original }} · {{ point.fila.muestra ?? 'Muestra no indicada' }}
+           · {{ point.fila.metodo ?? 'Método no indicado' }}</p>
+        @if (point.fila.fragmento) { <p>{{ point.fila.fragmento }}</p> }
+        <a class="font-semibold text-sky-800 underline" [routerLink]="['/admin/resultados-laboratorio', point.id_resultado]">Abrir informe fuente</a>
+      </section>
+    }
+    @if (value.mediciones.length) {
+      <div class="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+        <table class="w-full text-left text-sm">
+          <caption class="p-3 text-left font-semibold">Mediciones confirmadas</caption>
+          <thead class="bg-slate-100"><tr>
+            <th class="p-3" scope="col">Fecha de examen</th><th class="p-3" scope="col">Parámetro</th>
+            <th class="p-3" scope="col">Valor del informe</th><th class="p-3" scope="col">Referencia</th>
+            <th class="p-3" scope="col">Origen</th>
+          </tr></thead>
+          <tbody>
+            @for (entry of value.mediciones; track entry.medicion_id) {
+              <tr class="border-t border-slate-200">
+                <td class="p-3">{{ entry.fecha | date:'dd/MM/yyyy':'UTC' }} @if (entry.fecha_de_resultado) { <small>(CU11)</small> }</td>
+                <td class="p-3">{{ entry.fila.nombre_original }}</td>
+                <td class="p-3">{{ entry.fila.valor_original }} {{ entry.fila.unidad_original }}</td>
+                <td class="p-3">{{ entry.fila.referencia_original ?? 'Sin referencia' }}</td>
+                <td class="p-3"><button type="button" class="text-sky-800 underline" (click)="select(entry.medicion_id)">Ver detalle</button></td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </div>
+    } @else {
+      <p>No hay mediciones confirmadas para estos filtros.</p>
+    }
+  }
+</main>

@@ -1,0 +1,73 @@
+# CU37 y CU38
+
+## Objetivo y alcance
+
+Entregar ayuda contextual por rol y reserva conversacional para el paciente en los proyectos independientes FastAPI y Angular. Mantener las copias correspondientes en Telemmedicina-SDD. CU18 conserva su implementación. Flutter y CU39–CU47 quedan fuera de esta ronda.
+
+## Hito de diseño
+
+- La propuesta, el diseño y los criterios de aceptación están en `openspec/changes/ayuda-y-reserva-conversacional/`. Los contratos están en `openspec/contracts/`.
+- CU37 pertenece a Comunicaciones. El catálogo versionado, la selección de guías y la validación de pantalla y destinos viven en `app/modules/communications/contextual_help/`.
+- CU38 pertenece a Citas. `app/modules/appointments/conversational_booking/` administra preferencias, opciones, propuestas y recibos. La creación de citas reutiliza `app/modules/appointments/consultas/service.py` y la agenda existente. Se conserva la sesión síncrona de CU25 para persistir cita y recibo en una transacción.
+- Los dos casos comparten `app/core/conversational_ai.py` y el panel en Angular. Gemini recibe únicamente términos y opciones controlados.
+- La zona inicial es `America/La_Paz`, configurada con `AI_BOOKING_TIMEZONE`, porque el modelo de clínica carece de zona individual.
+- Gemini Developer API devolvió el modelo `gemini-3.5-flash-lite` para la cuenta del backend. La prueba real de CU38 devolvió una llamada válida de preferencias. Durante la prueba se cambió el parámetro de salida de CU37 a `response_json_schema` y el límite de red a 12 segundos. Gemini exigió un mínimo de 10 segundos.
+
+## Base de datos y procesos
+
+- La revisión `cu38_asistente_reservas_033` agrega `asistente_reservas` y un índice por usuario y sesión. La tabla guarda claves foráneas a usuarios y clínicas, JTI, vigencia, revisión, preferencias, opciones, propuesta y recibo. La migración conserva los esquemas de citas y pagos.
+- Alembic ejecutó la cadena completa en PostgreSQL 17 aislado. Tras presentar el cambio y recibir autorización, se aplicó solo `cu38_asistente_reservas_033` a `neondb` en `ep-red-pond-bdkpw7r5-pooler.c-8.us-east-2.aws.neon.tech`, comprobando destino, TLS, revisión previa y tabla nueva. Antes de aplicar, había cinco eventos pendientes con cero intentos.
+- PostgreSQL 17 aislado usó `127.0.0.1:55438` y `.cu37-pg` para Alembic y las pruebas de FastAPI. Se detuvo tras comprobar el resultado final.
+- La demostración usó `127.0.0.1:8000` para la API y `127.0.0.1:4217` para Angular. El lanzador `backend_Telemedicina/scripts/run_neon_first_round.py` desactiva el arranque de tareas y las entregas externas. Al retomar, ambos puertos estaban libres. Las copias de SDD solo contienen la plantilla de configuración.
+
+## Trazabilidad por caso de uso
+
+Las rutas de backend y frontend parten de los proyectos independientes. Las copias de SDD están bajo `Telemmedicina-SDD/` con el mismo camino relativo.
+
+| CU | Actor y entrada | Secuencia y resultado |
+|---|---|---|
+| CU37 | Usuario autenticado. ID de pantalla y pregunta opcional. | Angular envía la pantalla y la pregunta a `help_message`. El backend resuelve clínica, rol y permisos, y `answer` filtra el catálogo. `select_guides` recibe IDs y coincidencias permitidos. `HelpGuides` presenta las guías verificadas y resuelve cada destino autorizado. |
+| CU38 | Paciente autenticado con ficha propia. Preferencias explícitas, opción elegida e ID de propuesta. | `booking_actor` vincula usuario, ficha, clínica y JTI. `message` o `search` resuelven preferencias. `available_slots` usa CU06 y `turnos_agenda`. `propose` guarda la opción exacta y el vencimiento. `confirm` verifica sesión, propuesta y servicio. `crear_cita` valida titularidad, bloquea al médico, revalida el turno y guarda cita y recibo en la misma transacción. El resultado indica ID y estado PENDIENTE y enlaza a Mis citas. |
+
+| CU | Archivo | Métodos y dependencias |
+|---|---|---|
+| CU37 | `backend_Telemedicina/app/modules/communications/contextual_help/router.py` | `help_message` reutiliza `get_current_user`, `get_current_tenant_id_opcional` y el contexto de vínculos CU29. |
+| CU37 | `backend_Telemedicina/app/modules/communications/contextual_help/catalog.py`, `service.py` y `schemas.py` | `CATALOG` contiene funciones, roles, permisos, requisitos, pasos, errores, destinos y versiones. `answer` restringe pantallas y guías; `GuideSelection` limita la salida de Gemini. |
+| CU38 | `backend_Telemedicina/app/modules/appointments/conversational_booking/router.py`, `dependencies.py`, `schemas.py` y `models.py` | El router usa `booking_actor` y los esquemas tipados, mientras `BookingConversation` guarda propuesta y recibo. |
+| CU38 | `backend_Telemedicina/app/modules/appointments/conversational_booking/preferences.py` y `availability.py` | `parse_message` convierte fechas relativas en la zona configurada, `specialties` recupera el catálogo y `available_slots` reutiliza `specialist_search/service.py::buscar_especialistas` y `consultas/availability.py::turnos_agenda`. CU06 limita la búsqueda al médico de la clínica principal. |
+| CU38 | `backend_Telemedicina/app/modules/appointments/conversational_booking/service.py` | `open_conversation`, `read_conversation` y `close_conversation` controlan vigencia y aislamiento. `message` y `search` gestionan revisión y preferencias. `propose` y `confirm` controlan la selección, la concurrencia, el recibo y el reintento. |
+| CU38 | `backend_Telemedicina/app/modules/appointments/consultas/service.py` | `crear_cita` ejecuta el flujo convencional de CU25. El nuevo argumento opcional `antes_de_confirmar` permite guardar el recibo durante la misma transacción. |
+| CU37 y CU38 | `backend_Telemedicina/app/core/conversational_ai.py` y `backend_Telemedicina/app/core/config.py` | Adaptador compartido. `select_guides` valida JSON y `booking_arguments` valida la única función permitida. |
+| CU37 y CU38 | `frontend_Telemedicina/src/app/features/communications/assistant-panel/assistant-panel.ts` y `assistant-api.ts` | El panel mantiene veinte mensajes en memoria, descarta respuestas tardías y utiliza el cliente HTTP del proyecto. |
+| CU37 | `frontend_Telemedicina/src/app/features/communications/assistant-panel/help-guides.ts` y `help-guides.html` | Tarjetas de ayuda y catálogo de rutas con `assistantDestination` y `assistantScreen`. |
+| CU38 | `frontend_Telemedicina/src/app/features/communications/assistant-panel/booking-options.ts` y `booking-options.html` | Edición separada de preferencias, selección de opción, resumen, confirmación explícita y recibo. El backend decide la disponibilidad. |
+
+## Verificación y demostración
+
+- OpenSpec pasó la validación estricta del cambio. `openspec doctor` reconoció la raíz y `openspec validate --specs` aprobó las 13 especificaciones base con advertencias en casos preexistentes. Angular compiló en producción en ambos proyectos con una advertencia de presupuesto inicial, de aproximadamente 35 kB sobre el umbral de 600 kB.
+- Las pruebas aisladas sustituyen al proveedor. FastAPI, Alembic, PostgreSQL y la autenticación ejecutan su implementación. Cubren roles, intentos de inyección, vencimiento, cambio de preferencias, conflicto, concurrencia, recuperación del recibo y separación de cita y pago.
+- El adaptador real devolvió guías estructuradas de Reportes y Mis citas, y una llamada válida a `extraer_preferencias`. La API conectada a Neon devolvió `fuente=gemini` tanto en ayuda como en reserva.
+- Con el paciente ficticio `paciente.luis@telemedicina.com`, la API creó la cita 228 para el 12/01/2027 a las 09:00, presencial y PENDIENTE. El mismo ID de propuesta devolvió el mismo recibo al reintentar, y el listado de citas confirmó la titularidad. Se verificaron cero pagos nuevos para esa cita y siete eventos pendientes con cero intentos, incluidos los cinco de la ronda anterior.
+- En Chrome se comprobaron el panel estrecho, la búsqueda de turnos y el resumen con confirmación explícita. En escritorio se comprobó la guía que navega a Mis documentos. La cita 228 se observó en Mis citas en ambos tamaños. La confirmación que creó la cita se ejecutó por HTTP.
+- Al retomar, el inventario encontró Chrome abierto en otra página y el conector de pestañas no estaba disponible. La comprobación de solo lectura en Neon confirmó la revisión, la existencia de la tabla, un solo recibo CU38 para la cita 228, cero pagos y siete eventos pendientes con cero intentos. No se repitió ninguna escritura en Neon.
+- Para verificar el clic final sin generar otra cita, se amplió la prueba Angular con `HttpTestingController`. Comprueba el POST de propuesta, que el POST de confirmación solo sale al pulsar el botón, que envía el ID mostrado y que el panel espera el recibo antes de anunciar éxito. La copia de SDD contiene la misma prueba.
+- Antes del corte pasaron 30 pruebas de backend y 4 subpruebas, incluidas las regresiones de CU06 y CU25. Al retomar, pasaron las 9 pruebas focalizadas de CU37–CU38 con PostgreSQL aislado y las 3 pruebas Angular con HTTP simulado. Se verificó la igualdad de 26 archivos de la implementación y sus pruebas con SDD, y `git diff --check` pasó en los tres repositorios.
+
+## Guion para la defensa
+
+1. Ejecuta el backend desde `backend_Telemedicina` con `$env:PYTHONPATH=(Get-Location).Path` y `.\.venv\Scripts\python.exe scripts/run_neon_first_round.py ep-red-pond-bdkpw7r5-pooler.c-8.us-east-2.aws.neon.tech`. El lanzador comprueba el host y mantiene desactivados los envíos y trabajos.
+2. Ejecuta `npm.cmd start -- --host 127.0.0.1 --port 4217` desde `frontend_Telemedicina`. Abre `http://127.0.0.1:4217/login` y usa la cuenta ficticia ya existente de paciente.
+3. Abre Asistente y escribe «Mis citas». Expande la guía y usa su acción. Pregunta por Reportes con el perfil paciente para comprobar que la ayuda solo entrega guías autorizadas. Con un administrador, abre Reportes y vuelve a preguntar por esa pantalla.
+4. Abre Reservar y escribe «Cualquier especialidad el 2027-01-12, cualquier franja y cualquier modalidad». También puedes completar Elegir preferencias. Escoge un turno disponible y revisa fecha, zona, hora, médico, modalidad, duración y precio. La cita 228 ocupa el turno de 09:00 usado en la validación.
+5. Para verificar invalidación, cambia una preferencia o pulsa Nueva conversación después de preparar un resumen. Una propuesta dura cinco minutos y el turno sigue disponible hasta confirmar.
+6. Si la defensa incluye una nueva cita ficticia, elige un turno libre y pulsa Confirmar reserva. Verifica el ID real y el estado PENDIENTE. Abre Mis citas y verifica que el pago sigue separado. El contrato indica cómo repetir el POST con el mismo ID de propuesta para recuperar el resultado sin duplicación.
+
+## Cierre en Chrome · 5 de diciembre de 2026
+
+- En Angular local (puerto 4217), el paciente ficticio abrió el asistente y pidió una consulta presencial el 12/01/2027 por la mañana. Seleccionó el turno libre de 10:00 a 10:30 en `America/La_Paz` y revisó el resumen de 0,00 BOB. Un clic en **Confirmar reserva** devolvió HTTP 200 y mostró «Cita #229 registrada» y «PENDIENTE». La acción **Ir a Mis citas** abrió el listado, donde apareció la ficha `CAR-229` con el mismo horario y la opción de pago disponible.
+- Neon confirmó una sola cita nueva y un solo recibo. Cita `229`, conversación `c783881b-5a07-4648-aed6-80c2153cfb1b`, propuesta `f9c23c1a-8bc7-4c04-bfa5-3535daeeedab`. La cita 228 conserva su estado y horario. Ambas citas tienen cero pagos asociados. La revisión sigue en `cu38_asistente_reservas_033`. Los eventos nuevos `76` y `77` quedaron pendientes con cero intentos, igual que los siete anteriores.
+- La API local (puerto 8000) se ejecutó con el lanzador de Neon y las entregas desactivadas. Una comprobación directa de `booking_arguments` con la configuración real de Gemini devolvió los argumentos esperados. La interfaz de Chrome no muestra la fuente de cada respuesta.
+- Pasó la prueba focalizada de Angular con HTTP simulado. Verifica que un 503 muestra el error sin anunciar éxito, y que el reintento envía el mismo identificador y muestra el recibo únicamente al recibirlo. Se reutilizó la evidencia anterior de idempotencia y rechazo 409 tras cambiar preferencias.
+- Para explicar CU37, sigue `help_message` → `answer` → `select_guides` → `HelpGuides`. Para CU38, sigue `booking_actor` → `parse_message` y `available_slots` → `propose` → `AssistantPanel.confirm` → `confirm_booking` → `confirm` y `crear_cita`. La tabla de trazabilidad de arriba enlaza cada paso con su archivo. La prueba focalizada está en `frontend_Telemedicina/src/app/features/communications/assistant-panel/assistant-panel.spec.ts` y su copia SDD.
+- El flujo web positivo quedó validado de extremo a extremo. Las pruebas de idempotencia e invalidación se conservan como evidencia automatizada. Siguen vigentes el alcance de búsqueda de CU06 y la advertencia de presupuesto de Angular.
+

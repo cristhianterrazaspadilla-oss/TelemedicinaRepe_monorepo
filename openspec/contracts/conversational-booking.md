@@ -1,0 +1,21 @@
+# CU38 — Reserva conversacional
+
+Base `/api/v1/asistente/reservas`. Bearer con JTI y clínica obtenida del contexto autenticado. Solo el paciente titular. El cuerpo nunca acepta un ID de paciente, clínica, médico o servicio impuesto por el cliente.
+
+| Método y ruta | Entrada | Resultado |
+|---|---|---|
+| POST base | Sin cuerpo | Conversación con ID y preferencias vacías. Invalida la anterior de la sesión. |
+| GET /{id} | ID de conversación | Estado, opciones, propuesta vigente y recibo cuando existe. |
+| DELETE /{id} | ID de conversación | Cierre de la conversación y propuesta. |
+| POST /{id}/mensaje | `mensaje` hasta 500 y `revision` | Recoge preferencias reconocidas o solicita aclaración. |
+| POST /{id}/buscar | `revision` y `preferencias` | Revalida selección manual o refresca turnos. |
+| POST /{id}/propuesta | `revision`, `opcion_id` | Copia exacta de la opción con UUID y vencimiento. |
+| POST /{id}/confirmar | `propuesta_id` | Confirma explícitamente y devuelve el recibo persistido. |
+
+`preferencias` tiene `especialidad` por nombre del catálogo o `CUALQUIERA`, `fecha` en ISO, `franja` en `MANANA|TARDE|CUALQUIERA` y `modalidad` en `PRESENCIAL|TELECONSULTA|CUALQUIERA`. Se admiten hoy, mañana y pasado mañana en conversación. Los turnos abarcan hasta 90 días en la zona configurada. Cada opción incluye UUID, fecha, hora de inicio y fin, zona, médico, especialidad, nombre del servicio, modalidad y precio en BOB. El estado de conversación es RECOPILANDO, OPCIONES, PROPUESTA o REGISTRADA. El recibo contiene el estado de la cita a su creación, PENDIENTE. El pago tiene su propio recorrido. La respuesta incluye `revision`, `preferencias`, `especialidades`, `opciones`, `propuesta`, `resultado` y `mensaje`.
+
+La conversación permanece activa 30 minutos y la propuesta 5 minutos. El cambio de preferencias invalida la propuesta. La propuesta no ocupa el turno. El recibo se conserva al menos 24 horas en la sesión original y guarda ID de cita y estado al confirmar. Se eliminan conversaciones expiradas de ese usuario al iniciar otra. No se guardan mensajes en el servidor.
+
+Devuelve 404 ante ID ajeno al usuario, clínica o JTI. Devuelve 409 ante revisión obsoleta, expiración, cambio de condiciones o solapamiento. Tras un conflicto, el cliente vuelve a buscar. La cita y el recibo se guardan juntos, y el mismo ID de propuesta recupera el resultado guardado. La cita nace pendiente. No se cobra ni se crea un pago.
+
+Gemini recibe vocabulario permitido y puede devolver una sola llamada a la herramienta de preferencias. La aplicación valida los argumentos y ejecuta la búsqueda con CU06 y la agenda con CU25. No se permite ejecución automática de herramientas del SDK, confirmación por chat, SQL ni URLs del proveedor. La selección manual funciona si falta el proveedor, si la respuesta es inválida o si agota el tiempo. Parámetros `GEMINI_API_KEY`, `AI_HELP_MODEL`, `AI_BOOKING_MODEL` y `AI_BOOKING_TIMEZONE`. Presupuesto de red 12 s por llamada, un intento por acción y sin reintentos automáticos.

@@ -6,6 +6,7 @@ from uuid import uuid4
 import pytest
 from alembic import command
 from alembic.config import Config
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.engine import make_url
@@ -41,6 +42,47 @@ def test_help_limits_provider_to_verified_destinations(monkeypatch, role, term, 
     assert result.fuente == "estatica"
     assert [guide.destino for guide in result.guias] == [destination]
     assert not answer(HelpRequest(pantalla="inicio", mensaje="Dame un diagnóstico"), role, set()).guias
+
+
+@pytest.mark.parametrize(("question", "destination"), [
+    ("¿Cómo consulto los resultados de laboratorio?", "resultados_laboratorio"),
+    ("¿Dónde veo un informe de laboratorio?", "resultados_laboratorio"),
+    ("¿Dónde encuentro mis análisis de laboratorio?", "resultados_laboratorio"),
+    ("¿Cómo rectifico una medición? Quiero rectificar una medición.", "mediciones_laboratorio"),
+    ("¿Cómo veo la evolución de laboratorio?", "evolucion_laboratorio"),
+])
+def test_laboratory_help_static_fallback(monkeypatch, question, destination):
+    monkeypatch.setattr(conversational_ai, "select_guides", lambda *_: None)
+    permissions = {"lab_results:read", "documents:read:lab_results", "lab_results:review"}
+    result = answer(HelpRequest(pantalla="inicio", mensaje=question), "medico", permissions, active_doctor=True)
+    assert result.fuente == "estatica"
+    assert [guide.destino for guide in result.guias] == [destination]
+
+
+def test_laboratory_help_permissions_and_context(monkeypatch):
+    monkeypatch.setattr(conversational_ai, "select_guides", lambda *_: None)
+    read = {"lab_results:read", "documents:read:lab_results"}
+    review = read | {"lab_results:review"}
+    query = HelpRequest(pantalla="inicio", mensaje="confirmar mediciones")
+    for role in ("admin", "recepcion", "paciente", "global"):
+        assert not answer(query, role, review, active_doctor=True).guias
+    assert not answer(query, "medico", review).guias
+    assert not answer(query, "medico", read, active_doctor=True).guias
+    assert not answer(HelpRequest(pantalla="inicio", mensaje="resultados de laboratorio"), "admin", set()).guias
+    available = answer(HelpRequest(pantalla="inicio", mensaje="resultados de laboratorio"), "admin", read)
+    assert [guide.destino for guide in available.guias] == ["resultados_laboratorio"]
+    ambiguous = HelpRequest(pantalla="resultados_laboratorio",
+                            mensaje="resultados de laboratorio y evolución de laboratorio")
+    reply = answer(ambiguous, "medico", review, active_doctor=True)
+    assert reply.mensaje.startswith("¿A cuál")
+    assert {guide.destino for guide in reply.guias} == {"resultados_laboratorio", "evolucion_laboratorio"}
+    short = answer(HelpRequest(pantalla="resultados_laboratorio", mensaje="mediciones"),
+                   "medico", review, active_doctor=True)
+    assert [guide.destino for guide in short.guias] == ["mediciones_laboratorio"]
+    denied = HelpRequest(pantalla="evolucion_laboratorio", mensaje="")
+    with pytest.raises(HTTPException) as error:
+        answer(denied, "paciente", review)
+    assert error.value.status_code == 403
 
 
 def test_provider_does_not_run_unexpected_function(monkeypatch):

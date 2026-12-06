@@ -37,19 +37,19 @@
                   @if (reply.intencion === 'orientar' && reply.guias.length) {
                     <app-help-guides [guides]="reply.guias" />
                   }
-                  @if (reply.acciones.length) {
-                    <div class="actions">
-                      @for (action of reply.acciones; track action.tipo + action.id) {
-                        <button type="button" class="action" [disabled]="busy()" (click)="choose(action)">
-                          {{ action.etiqueta }}
-                        </button>
-                      }
-                    </div>
-                  }
-                  @if (latest && reply.tiene_mas && mode() === 'help') {
-                    <button type="button" class="control mt-1 text-sky-900 underline" [disabled]="busy()"
-                            (click)="more(item.page ?? 0)">Más opciones</button>
-                  }
+                }
+                @if (item.actions?.length) {
+                  <div class="actions">
+                    @for (action of item.actions; track action.tipo + action.id) {
+                      <button type="button" class="action" [disabled]="busy()" (click)="choose(action)">
+                        {{ action.etiqueta }}
+                      </button>
+                    }
+                  </div>
+                }
+                @if (latest && item.help?.tiene_mas && mode() === 'help') {
+                  <button type="button" class="control mt-1 text-sky-900 underline" [disabled]="busy()"
+                          (click)="more(item.page ?? 0)">Más opciones</button>
                 }
               </article>
             }

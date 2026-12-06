@@ -3,7 +3,7 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { HttpErrorResponse } from '@angular/common/http';
 import { Router } from '@angular/router';
-import { finalize, Observable, of, Subscription, switchMap } from 'rxjs';
+import { catchError, finalize, Observable, of, Subscription, switchMap, throwError } from 'rxjs';
 
 import { AuthService } from '../../../core/services/auth.service';
 import { TenantService } from '../../../core/services/tenant.service';
@@ -16,6 +16,7 @@ interface Message {
   author: 'Tú' | 'Asistente';
   text: string;
   help?: HelpReply;
+  actions?: HelpAction[];
   page?: number;
 }
 
@@ -106,32 +107,48 @@ export class AssistantPanel {
 
   protected startBooking(): void {
     if (!this.canBook() || this.busy() || this.mode() === 'booking') return;
-    const draft = this.booking();
-    this.run(draft ? this.api.read(draft.id) : this.api.start(), (response) => {
-      this.bookingClinic = this.tenant.clinicaId();
-      this.mode.set('booking');
-      this.setBooking(response);
-    }, !!draft);
+    this.run(this.openBooking(this.booking()), (response) => this.showBooking(response));
   }
 
   protected send(): void {
     const text = this.message.trim();
     if (!text || this.busy() || !this.visible()) return;
     this.message = '';
-    if (this.mode() === 'booking' && this.isHelpTurn(text)) this.pauseBooking();
-    const draft = this.booking();
     this.add({ author: 'Tú', text });
+
+    const draft = this.booking();
     if (this.mode() === 'booking' && draft && !draft.resultado) {
-      this.run(this.api.message(draft, text), (response) => this.setBooking(response));
-    } else {
-      this.help({ mensaje: text });
+      switch (this.bookingTurn(text)) {
+        case 'booking':
+          this.run(this.api.message(draft, text), (response) => this.setBooking(response));
+          return;
+        case 'clarify':
+          this.add({
+            author: 'Asistente',
+            text: '¿Quieres seguir con la reserva o consultar ayuda? Escribe tu preferencia o pulsa Ayuda.',
+          });
+          return;
+        case 'help':
+          this.pauseBooking();
+      }
     }
+    this.help({ mensaje: text });
   }
 
-  private isHelpTurn(text: string): boolean {
-    const normalized = text.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '');
-    return /^[¿¡\s]*(?:ayuda|(?:y\s+)?(?:como|donde|que)\b|vol(?:ver|vamos) a (?:la )?ayuda)\b/.test(normalized) ||
-      /\b(?:mis citas|mis documentos|buscar especialistas)\b/.test(normalized);
+  private bookingTurn(text: string): 'booking' | 'help' | 'clarify' {
+    const phrase = text.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '')
+      .replace(/[¿?¡!.,;:]+/g, ' ').trim();
+    if (/^(?:ayuda|(?:volver|vuelve|volvamos) a (?:la )?ayuda|(?:quiero|necesito) ayuda|que puedes hacer)$/.test(phrase)) {
+      return 'help';
+    }
+    const namesAnotherFeature = /\b(?:mis citas|(?:mis )?documentos|buscar especialistas)\b/.test(phrase);
+    if (!namesAnotherFeature) return 'booking';
+
+    const asksForAccess = /^(?:(?:y\s+)?(?:como|donde)\s+(?:puedo\s+)?|(?:quiero|necesito)\s+)?(?:consultar|consulto|consulta|ver|veo|abrir|abro|abre|entrar|entro|encontrar|encuentro|acceder|accedo|buscar|busco)\b/.test(phrase);
+    const statesPreference = /\b(?:que sea|prefiero|mejor|cambia(?:r)?|modifica(?:r)?)\b/.test(phrase);
+    if (asksForAccess && !statesPreference) return 'help';
+    if (statesPreference && !asksForAccess) return 'booking';
+    return 'clarify';
   }
 
   protected choose(action: HelpAction): void {
@@ -197,9 +214,9 @@ export class AssistantPanel {
   protected refresh(): void {
     const booking = this.booking();
     if (this.mode() !== 'booking' || !booking) return;
-    this.run(this.api.read(booking.id).pipe(switchMap((current) => current.resultado
+    this.run(this.openBooking(booking).pipe(switchMap((current) => !current || current.resultado
       ? of(current)
-      : this.api.search(current, current.preferencias))), (response) => this.setBooking(response));
+      : this.api.search(current, current.preferencias))), (response) => this.showBooking(response));
   }
 
   protected navigate(id: string): void {
@@ -214,27 +231,61 @@ export class AssistantPanel {
     const generation = this.generation;
     const current = () => this.scope() === scope && this.generation === generation;
     const response = this.api.help(assistantScreen(this.router.url), { ...turn, contexto: this.helpContext });
-    this.run(response.pipe(switchMap((reply): Observable<HelpReply | Booking> => {
+    this.run(response.pipe(switchMap((reply): Observable<HelpReply | Booking | null> => {
       if (!current()) return of(reply);
       this.helpContext = reply.contexto ?? null;
       this.bookingAllowed.set(reply.puede_reservar);
-      if (reply.intencion !== 'reservar' || !turn.mensaje || !this.canBook()) return of(reply);
+      const text = turn.mensaje;
+      if (reply.intencion !== 'reservar' || !text || !this.canBook()) return of(reply);
       const draft = this.booking();
       if (draft?.resultado) return of(reply);
-      const start = draft ? this.api.read(draft.id) : this.api.start();
-      return start.pipe(switchMap((started) => {
-        if (!current()) return of(started);
-        this.bookingClinic = this.tenant.clinicaId();
-        this.booking.set(started);
-        this.mode.set('booking');
-        return this.api.message(started, turn.mensaje!);
+      return this.openBooking(draft).pipe(switchMap((started) => {
+        if (!started || started.resultado || !current()) return of(started);
+        this.enterBooking(started);
+        return this.api.message(started, text);
       }));
     })), (value) => {
-      if ('intencion' in value) {
-        this.add({ author: 'Asistente', text: value.mensaje, help: value, page: turn.pagina ?? 0 });
+      if (value && 'intencion' in value) {
+        this.add({ author: 'Asistente', text: value.mensaje, help: value, actions: value.acciones,
+          page: turn.pagina ?? 0 });
       } else {
-        this.setBooking(value);
+        this.showBooking(value);
       }
+    });
+  }
+
+  private openBooking(draft: Booking | null): Observable<Booking | null> {
+    if (!draft) return this.api.start();
+
+    // Only the read can use the status alone for a missing conversation.
+    return this.api.read(draft.id).pipe(catchError((err: HttpErrorResponse) =>
+      err.status === 404 || this.bookingEnded(err) ? of(null) : throwError(() => err),
+    ));
+  }
+
+  private bookingEnded(err: HttpErrorResponse): boolean {
+    return err.status === 409 && err.error?.detail === 'La conversación terminó. Inicia otra para reservar.';
+  }
+
+  private enterBooking(booking: Booking): void {
+    this.bookingClinic = this.tenant.clinicaId();
+    this.booking.set(booking);
+    this.mode.set('booking');
+  }
+
+  private showBooking(booking: Booking | null): void {
+    if (booking) {
+      this.enterBooking(booking);
+      this.add({ author: 'Asistente', text: booking.mensaje });
+      return;
+    }
+    this.booking.set(null);
+    this.bookingClinic = null;
+    this.mode.set('help');
+    this.add({
+      author: 'Asistente',
+      text: 'La conversación anterior ya no está disponible. Inicia otra para reservar.',
+      actions: [{ tipo: 'reservar', id: 'reservar_consulta', etiqueta: 'Iniciar otra reserva' }],
     });
   }
 
@@ -253,7 +304,7 @@ export class AssistantPanel {
     }
   }
 
-  private run<T>(observable: Observable<T>, apply: (value: T) => void, resuming = false): void {
+  private run<T>(observable: Observable<T>, apply: (value: T) => void): void {
     if (this.busy()) return;
     const generation = this.generation;
     const scope = this.scope();
@@ -268,10 +319,13 @@ export class AssistantPanel {
       error: (err: HttpErrorResponse) => {
         if (!current()) return;
         const detail = err.error?.detail;
-        if (resuming && (err.status === 409 || err.status === 404)) {
-          this.booking.set(null);
-          this.bookingClinic = null;
-        } else if (err.status === 409 && this.mode() === 'booking' && this.booking()) {
+        if (this.mode() === 'booking' && this.booking() && (
+          this.bookingEnded(err) || (err.status === 404 && detail === 'Conversación no encontrada')
+        )) {
+          this.showBooking(null);
+          return;
+        }
+        if (err.status === 409 && this.mode() === 'booking' && this.booking()) {
           this.refreshAvailable.set(true);
           this.booking.update((booking) => booking && { ...booking, estado: 'RECOPILANDO', propuesta: null, opciones: [] });
         }

@@ -18,7 +18,157 @@ const helpReply = (overrides: Partial<HelpReply> = {}): HelpReply => ({
   acciones: [], tiene_mas: false, puede_reservar: true, contexto: null, ...overrides,
 });
 
+async function openBookingPanel() {
+  await TestBed.configureTestingModule({
+    imports: [AssistantPanel],
+    providers: [
+      provideRouter([]), provideHttpClient(), provideHttpClientTesting(),
+      { provide: AuthService, useValue: {
+        isAuthenticated: () => true, currentUser: () => ({ id_usuario: 12 }), isPaciente: () => true,
+      } },
+      { provide: TenantService, useValue: {
+        selectedTenantId: () => 2, clinicaId: () => 2, currentTenant: () => ({ rol: 'PACIENTE' }),
+        isClinicaActiva: () => true,
+      } },
+    ],
+  }).compileComponents();
+
+  const fixture = TestBed.createComponent(AssistantPanel);
+  const http = TestBed.inject(HttpTestingController);
+  const root: HTMLElement = fixture.nativeElement;
+  const button = (label: string) => Array.from(root.querySelectorAll('button'))
+    .find((item) => item.textContent?.trim() === label);
+  const click = (label: string) => {
+    button(label)!.click();
+    fixture.detectChanges();
+  };
+  const request = (method: string, path: string) => http.expectOne(
+    (match) => match.method === method && match.url.endsWith('/asistente' + path),
+  );
+  const send = async (text: string) => {
+    await fixture.whenStable();
+    const input = root.querySelector<HTMLInputElement>('input[name=message]')!;
+    input.value = text;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await fixture.whenStable();
+    input.form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    fixture.detectChanges();
+  };
+  const booking: Booking = {
+    id: 'draft', estado: 'RECOPILANDO', revision: 3, especialidades: [],
+    opciones: [], propuesta: null, resultado: null, mensaje: 'Indica tus preferencias',
+    preferencias: { fecha: '2027-01-12', especialidad: 'CUALQUIERA', franja: null, modalidad: null },
+  };
+  fixture.detectChanges();
+  click('Asistente');
+  request('POST', '/ayuda').flush(helpReply({ contexto: 'tema-previo' }));
+  fixture.detectChanges();
+  click('Reservar');
+  request('POST', '/reservas').flush(booking);
+  fixture.detectChanges();
+  return { fixture, http, root, button, click, request, send, booking };
+}
+
 describe('Panel de ayuda y reservas', () => {
+  it.each([
+    ['Que sea presencial', 'modalidad', 'PRESENCIAL', 'modality'],
+    ['Que sea por la tarde', 'franja', 'TARDE', 'time'],
+    ['Que sea presencial para luego verla en mis citas', 'modalidad', 'PRESENCIAL', 'modality'],
+  ])('envía «%s» como preferencia al borrador vigente', async (phrase, field, value, inputName) => {
+    const { fixture, http, root, request, send, booking } = await openBookingPanel();
+    await send(phrase);
+    const turn = request('POST', '/reservas/draft/mensaje');
+    expect(turn.request.body).toEqual({ mensaje: phrase, revision: booking.revision });
+    turn.flush({
+      ...booking, revision: 4, preferencias: { ...booking.preferencias, [field]: value },
+    });
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(root.querySelector<HTMLSelectElement>('select[name=' + inputName + ']')?.value).toBe(value);
+    http.expectNone((req) => req.url.endsWith('/ayuda') || req.url.endsWith('/confirmar'));
+    http.verify();
+  });
+
+  it('pide aclaración por un tema aislado y pausa el borrador ante una consulta clara de ayuda', async () => {
+    const { fixture, http, root, request, send, click, booking } = await openBookingPanel();
+    await send('Mis citas');
+    expect(root.textContent).toContain('¿Quieres seguir con la reserva o consultar ayuda?');
+    http.expectNone(() => true);
+
+    const question = '¿Cómo consulto mis documentos?';
+    await send(question);
+    const help = request('POST', '/ayuda');
+    expect(help.request.body).toMatchObject({ mensaje: question, contexto: 'tema-previo' });
+    help.flush(helpReply({ mensaje: 'Abre Mis documentos.' }));
+    fixture.detectChanges();
+    expect(root.textContent).toContain('La reserva sigue en preparación');
+    click('Retomar reserva');
+    request('GET', '/reservas/draft').flush(booking);
+    http.expectNone((req) => req.method === 'DELETE' || req.url.endsWith('/confirmar'));
+    http.verify();
+  });
+
+  it.each([
+    ['botón', 404, 'Conversación no encontrada', 'Not Found'],
+    ['botón', 409, 'La conversación terminó. Inicia otra para reservar.', 'Conflict'],
+    ['texto', 404, 'Conversación no encontrada', 'Not Found'],
+    ['texto', 409, 'La conversación terminó. Inicia otra para reservar.', 'Conflict'],
+  ])('retira el borrador con %s y HTTP %i y exige una acción para abrir otro', async (method, status, detail, statusText) => {
+    const { fixture, http, root, button, request, send, click, booking } = await openBookingPanel();
+    click('Ayuda');
+    if (method === 'botón') {
+      click('Retomar reserva');
+    } else {
+      await send('Quiero una consulta');
+      request('POST', '/ayuda').flush(helpReply({ intencion: 'reservar' }));
+    }
+    request('GET', '/reservas/draft').flush({ detail }, { status, statusText });
+    fixture.detectChanges();
+    expect(root.textContent).toContain('La conversación anterior ya no está disponible');
+    expect(button('Retomar reserva')).toBeUndefined();
+    http.expectNone(() => true);
+
+    click('Iniciar otra reserva');
+    request('POST', '/reservas').flush({ ...booking, id: 'new', revision: 0 });
+    fixture.detectChanges();
+    await send('Por la tarde');
+    request('POST', '/reservas/new/mensaje').flush({ ...booking, id: 'new', revision: 1 });
+    http.expectNone((req) => req.url.endsWith('/reservas/draft') || req.url.endsWith('/confirmar'));
+    http.verify();
+  });
+
+  it('conserva el borrador si el 409 corresponde a revisión después de retomar por texto', async () => {
+    const { fixture, http, button, request, send, click, booking } = await openBookingPanel();
+    click('Ayuda');
+    await send('Quiero una consulta');
+    request('POST', '/ayuda').flush(helpReply({ intencion: 'reservar' }));
+    request('GET', '/reservas/draft').flush(booking);
+    request('POST', '/reservas/draft/mensaje').flush(
+      { detail: 'La conversación cambió. Actualiza sus datos antes de continuar.' },
+      { status: 409, statusText: 'Conflict' },
+    );
+    fixture.detectChanges();
+    expect(button('Actualizar disponibilidad')).toBeDefined();
+    expect(button('Iniciar otra reserva')).toBeUndefined();
+    click('Ayuda');
+    expect(button('Retomar reserva')).toBeDefined();
+    http.verify();
+  });
+
+  it('conserva el borrador al recibir un 409 al leerlo sin indicación de expiración', async () => {
+    const { fixture, http, root, button, request, click } = await openBookingPanel();
+    click('Ayuda');
+    click('Retomar reserva');
+    request('GET', '/reservas/draft').flush(
+      { detail: 'Conflicto temporal al recuperar los datos.' }, { status: 409, statusText: 'Conflict' },
+    );
+    fixture.detectChanges();
+    expect(root.textContent).toContain('Conflicto temporal');
+    expect(button('Retomar reserva')).toBeDefined();
+    expect(button('Iniciar otra reserva')).toBeUndefined();
+    http.verify();
+  });
+
   it('descarta una respuesta tardía cuando cambia la clínica', async () => {
     const selectedTenantId = signal<number | null>(2);
     const jti = signal('primera-sesion');

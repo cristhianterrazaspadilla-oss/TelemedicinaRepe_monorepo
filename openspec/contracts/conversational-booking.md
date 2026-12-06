@@ -19,3 +19,11 @@ La conversación permanece activa 30 minutos y la propuesta 5 minutos. El cambio
 Devuelve 404 ante ID ajeno al usuario, clínica o JTI. Devuelve 409 ante revisión obsoleta, expiración, cambio de condiciones o solapamiento. Tras un conflicto, el cliente vuelve a buscar. La cita y el recibo se guardan juntos, y el mismo ID de propuesta recupera el resultado guardado. La cita nace pendiente. No se cobra ni se crea un pago.
 
 Gemini recibe vocabulario permitido y puede devolver una sola llamada a la herramienta de preferencias. La aplicación valida los argumentos y ejecuta la búsqueda con CU06 y la agenda con CU25. No se permite ejecución automática de herramientas del SDK, confirmación por chat, SQL ni URLs del proveedor. La selección manual funciona si falta el proveedor, si la respuesta es inválida o si agota el tiempo. Parámetros `GEMINI_API_KEY`, `AI_HELP_MODEL`, `AI_BOOKING_MODEL` y `AI_BOOKING_TIMEZONE`. Presupuesto de red 12 s por llamada, un intento por acción y sin reintentos automáticos.
+
+## Interpretación conversacional
+
+Se admiten fechas ISO, relativas y en español con día, mes y año. `CUALQUIERA` representa una preferencia explícita y se acepta para varios campos coordinados (por ejemplo «cualquier especialidad, franja y modalidad»). Se conservan otros campos cuando el usuario cambia o debe aclarar uno. Las fechas sin año o con notación de barras se solicitan explícitamente. Si todos los campos son válidos se busca disponibilidad sin confirmar ninguna cita.
+
+La respuesta de mensaje puede incluir `interpretacion` con valores `validada`, `respaldo` o `aclaracion`. `respaldo` indica que Gemini no pudo validar el conjunto reconocido y que el formulario conserva los datos fiables. Solo se solicitan los campos pendientes. `aclaracion` indica que el usuario debe resolver un dato específico antes de buscar. En búsquedas manuales y otras acciones el campo es nulo.
+
+Una intención explícita de cambiar fecha, especialidad, franja u horario, o modalidad invalida la propuesta y las opciones anteriores, aunque el mensaje omita el nuevo valor. Se conserva el resto de las preferencias. Cuando falta el nuevo valor, se limpia el campo solicitado y se pide únicamente su reemplazo. Si el valor es válido, se vuelve a buscar con los demás filtros conservados. Confirmar el identificador de la propuesta anterior devuelve 409.

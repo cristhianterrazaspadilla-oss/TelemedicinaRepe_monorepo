@@ -94,14 +94,164 @@ def test_provider_does_not_run_unexpected_function(monkeypatch):
     assert conversational_ai.booking_arguments({"modalidad": ["PRESENCIAL"]}) is None
 
 
-def test_relative_date_and_ambiguity(monkeypatch):
+EXACT = "Quiero una consulta el 12 de enero de 2027, cualquier especialidad, franja y modalidad."
+TODAY = date(2027, 1, 10)
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    (EXACT, {"fecha": "2027-01-12", "especialidad": "CUALQUIERA", "franja": "CUALQUIERA", "modalidad": "CUALQUIERA"}),
+    ("2027-01-12 por la mañana, presencial", {"fecha": "2027-01-12", "franja": "MANANA", "modalidad": "PRESENCIAL"}),
+    ("Pasado mañana por la mañana en teleconsulta", {"fecha": "2027-01-12", "franja": "MANANA", "modalidad": "TELECONSULTA"}),
+    ("Cambia al 13 de enero de 2027", {"fecha": "2027-01-13"}),
+    ("Sin preferencia de especialidad, franja y modalidad", {"especialidad": "CUALQUIERA", "franja": "CUALQUIERA", "modalidad": "CUALQUIERA"}),
+    ("Modalidad cualquiera; franja por la tarde", {"modalidad": "CUALQUIERA", "franja": "TARDE"}),
+])
+def test_cu38_message_interpretation(monkeypatch, text, expected):
+    def choose(values):
+        assert {key: options[0] for key, options in values.items()} == expected
+        return expected
+    monkeypatch.setattr("app.modules.appointments.conversational_booking.preferences.booking_arguments", choose)
+    parsed = parse_message(text, {}, TODAY)
+    assert parsed.interpretation == "validada"
+    assert parsed.preferences.model_dump(mode="json", exclude_none=True) == expected
+    assert not parsed.clarify
+
+
+@pytest.mark.parametrize("ambiguous", ("12/01", "12 de enero", "32 de enero de 2027", "2027-01-12 o 2027-01-13"))
+def test_cu38_message_ambiguous_date_preserves_other_fields(monkeypatch, ambiguous):
+    def unused(_choices):
+        pytest.fail("No se deben resolver ambigüedades con el proveedor")
+    monkeypatch.setattr("app.modules.appointments.conversational_booking.preferences.booking_arguments", unused)
+    result = parse_message(f"Cambia al {ambiguous} por la tarde en teleconsulta", {}, TODAY)
+    assert result.clarify == ("fecha",)
+    assert result.interpretation == "aclaracion"
+    assert result.preferences.fecha is None
+    assert result.preferences.franja == "TARDE"
+    assert result.preferences.modalidad == "TELECONSULTA"
+    assert parse_message("Quiero otra fecha", {}, TODAY).clarify == ("fecha",)
+
+
+def test_cu38_message_does_not_accept_negated_indifference():
+    parsed = parse_message("No quiero cualquier modalidad; el 12 de enero de 2027", {}, TODAY)
+    assert parsed.clarify == ("modalidad", "general")
+    assert parsed.preferences.modalidad is None
+    assert parsed.preferences.fecha == date(2027, 1, 12)
+
+
+def test_cu38_message_http_state_and_fallback(monkeypatch):
+    from types import SimpleNamespace
+    from app.modules.appointments.conversational_booking.dependencies import booking_actor
+    from app.modules.appointments.conversational_booking.schemas import Preferences
+
+    row = SimpleNamespace(id=str(uuid4()), revision=0, id_clinica=2, opciones=[], propuesta=None,
+                          resultado=None, preferencias={})
+    moment = service.local_now().replace(year=2027, month=1, day=10)
+    monkeypatch.setattr(service, "local_now", lambda: moment)
+    monkeypatch.setattr(service, "_owned", lambda *_: row)
+    monkeypatch.setattr(service, "_editable", lambda *_: row)
+    monkeypatch.setattr(service, "specialties", lambda *_: {})
+    calls: list[Preferences] = []
+    def options(_db, _clinic, prefs, _catalog, _now):
+        calls.append(prefs)
+        return []
+    monkeypatch.setattr(service, "available_slots", options)
     monkeypatch.setattr(conversational_ai, "_generate", lambda *_: None)
-    today = date(2027, 1, 10)
-    parsed, source, ambiguous = parse_message("Pasado mañana por la mañana en teleconsulta", {}, today)
-    assert (parsed.fecha, parsed.franja, parsed.modalidad) == (date(2027, 1, 12), "MANANA", "TELECONSULTA")
-    assert source == "estatica" and not ambiguous
-    assert parse_message("Cambia al 12/01 por la tarde", {}, today)[2]
-    assert parse_message("Quiero otra fecha", {}, today)[2]
+    db = SimpleNamespace(commit=lambda: None, rollback=lambda: None)
+    app.dependency_overrides.update({get_db: lambda: db, booking_actor: lambda: SimpleNamespace(clinic_id=2)})
+    try:
+        client = TestClient(app)
+        def send(text):
+            response = client.post(f"{BASE}/{row.id}/mensaje", json={"revision": row.revision, "mensaje": text})
+            assert response.status_code == 200
+            return response.json()
+
+        answer = send(EXACT)
+        assert answer["preferencias"] == {"fecha": "2027-01-12", "especialidad": "CUALQUIERA",
+                                           "franja": "CUALQUIERA", "modalidad": "CUALQUIERA"}
+        assert answer["interpretacion"] == "respaldo" and answer["fuente"] == "estatica"
+        assert "no pudo interpretar" in answer["mensaje"] and "No hay turnos" in answer["mensaje"]
+        assert not answer["propuesta"] and not answer["resultado"] and len(calls) == 1
+        answer = send("Cambia al 13 de enero de 2027")
+        assert answer["preferencias"]["fecha"] == "2027-01-13"
+        assert answer["preferencias"]["modalidad"] == "CUALQUIERA" and len(calls) == 2
+        answer = send("Cambia al 12/01")
+        assert answer["preferencias"]["fecha"] is None and answer["preferencias"]["franja"] == "CUALQUIERA"
+        assert "Aclara estos datos: fecha" in answer["mensaje"] and len(calls) == 2
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+        app.dependency_overrides.pop(booking_actor, None)
+
+
+@pytest.mark.parametrize(("text", "field", "replacement"), [
+    ("Cambia la modalidad", "modalidad", None),
+    ("Cambia la especialidad", "especialidad", None),
+    ("Cambia la franja", "franja", None),
+    ("Cambia el horario", "franja", None),
+    ("Quiero cambiar mi modalidad", "modalidad", None),
+    ("Quiero modificar la especialidad", "especialidad", None),
+    ("Modificar el horario", "franja", None),
+    ("Cambia la modalidad a teleconsulta", "modalidad", "TELECONSULTA"),
+    ("Quiero cambiar la modalidad a cualquiera", "modalidad", "CUALQUIERA"),
+    ("Modificar la especialidad a Pediatría", "especialidad", "Pediatría"),
+    ("Quiero cambiar la franja por la tarde", "franja", "TARDE"),
+])
+def test_cu38_message_change_rejects_active_proposal(monkeypatch, text, field, replacement):
+    from types import SimpleNamespace
+    from app.modules.appointments.conversational_booking.dependencies import booking_actor
+
+    stored = {"fecha": "2027-01-12", "especialidad": "Medicina familiar", "franja": "MANANA", "modalidad": "PRESENCIAL"}
+    previous_proposal, previous_slot, next_slot = (str(uuid4()) for _ in range(3))
+    slot = {
+        "id": previous_slot, "fecha": stored["fecha"], "hora_inicio": "09:00", "hora_fin": "09:30",
+        "zona": "America/La_Paz", "medico": "Médico ficticio", "especialidad": stored["especialidad"],
+        "servicio": "Consulta", "modalidad": stored["modalidad"], "precio": "0", "duracion_minutos": 30,
+    }
+    row = SimpleNamespace(
+        id=str(uuid4()), revision=3, id_clinica=2, opciones=[slot], preferencias=stored.copy(), resultado=None,
+        propuesta={"id": previous_proposal, "vence": (service.now_utc() + timedelta(minutes=4)).isoformat(),
+                   "turno": slot},
+    )
+    moment = service.local_now().replace(year=2027, month=1, day=10)
+    monkeypatch.setattr(service, "local_now", lambda: moment)
+    monkeypatch.setattr(service, "_owned", lambda *_, **__: row)
+    monkeypatch.setattr(service, "_active_session", lambda *_: None)
+    monkeypatch.setattr(service, "specialties", lambda *_: {"Medicina familiar": 1, "Pediatría": 2})
+    monkeypatch.setattr(conversational_ai, "_generate", lambda *_: None)
+    monkeypatch.setattr(service, "crear_cita", lambda *_, **__: pytest.fail("No debe intentar crear una cita"))
+    queries = []
+
+    def options(_db, _clinic, prefs, _catalog, _now):
+        queries.append(prefs.model_dump(mode="json"))
+        return [dict(slot, id=next_slot)]
+
+    monkeypatch.setattr(service, "available_slots", options)
+    db = SimpleNamespace(commit=lambda: None, rollback=lambda: None)
+    monkeypatch.setitem(app.dependency_overrides, get_db, lambda: db)
+    monkeypatch.setitem(app.dependency_overrides, booking_actor, lambda: SimpleNamespace(clinic_id=2))
+    client = TestClient(app)
+    path = f"{BASE}/{row.id}"
+    assert client.get(path).json()["propuesta"]["id"] == previous_proposal
+    chat_confirm = client.post(path + "/mensaje", json={"revision": 3, "mensaje": "Confirma la reserva"})
+    assert chat_confirm.status_code == 200
+    assert chat_confirm.json()["propuesta"]["id"] == previous_proposal
+    assert chat_confirm.json()["resultado"] is None
+
+    response = client.post(path + "/mensaje", json={"revision": 3, "mensaje": text})
+    assert response.status_code == 200
+    result = response.json()
+    assert result["revision"] == 4 and result["propuesta"] is None and result["resultado"] is None
+    assert result["preferencias"] == {**stored, field: replacement}
+    if replacement is None:
+        assert result["interpretacion"] == "aclaracion" and result["estado"] == "RECOPILANDO"
+        assert result["mensaje"] == f"Aclara estos datos: {service.PREFERENCE_LABELS[field]}."
+        assert result["opciones"] == [] and not queries
+    else:
+        assert result["estado"] == "OPCIONES"
+        assert queries == [{**stored, field: replacement}]
+        assert [option["id"] for option in result["opciones"]] == [next_slot]
+
+    assert client.post(path + "/confirmar", json={"propuesta_id": previous_proposal}).status_code == 409
+    assert client.post(path + "/propuesta", json={"revision": 4, "opcion_id": previous_slot}).status_code == 409
 
 
 @pytest.fixture(scope="module")

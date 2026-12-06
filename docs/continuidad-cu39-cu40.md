@@ -66,3 +66,16 @@ Las rutas backend siguientes son relativas a `backend_Telemedicina/app/modules/m
 ## Comprobación en Render con R2
 
 El médico ficticio de clínica 2 consultó por HTTP la evolución del paciente 43 en el backend publicado. Los resultados 2 y 3 tenían un trabajo confirmado y cuatro mediciones vigentes cada uno. La serie de glucosa devolvió 87 mg/dL el 12/10/2026 y 93 mg/dL el 16/11/2026, con diferencia de 6 mg/dL. Las dos descargas de CU11 respondieron HTTP 200. Cada PDF coincidió con el SHA-256 del manifiesto y se leyó su fecha y valor impresos. Neon confirmó una entrada real de auditoría por resultado para el médico ficticio. La prueba web anterior de gráfica, tabla y visor corresponde al entorno local. Queda pendiente repetir visualmente ese recorrido en Vercel. No se ejecutaron nuevas extracciones, confirmaciones ni migraciones.
+
+## Continuación después de integrar el PR #1
+
+Render y Vercel activaron el commit `79d5d42a681e16144bd0607929827da4c838f925`. La ronda anterior ya comprobó los dos archivos de R2, sus hashes, su contenido y la auditoría normal mediante la API publicada. Tras el despliegue se comprobó en Chrome la navegación al listado desde la nueva ayuda. Después del corte la inspección de la ventana disponible fue rechazada por contener otra conversación y el conector no pudo abrir una pestaña dedicada. Para finalizar la prueba visual, abrir desde Chrome la evolución del paciente 43 como médico de clínica 2, verificar los dos puntos y la tabla y seguir Abrir informe fuente → Ver archivo para 49 y 50. No se repiten extracciones ni confirmaciones de mediciones.
+
+
+Al retomar también se verificó la API publicada después del nuevo despliegue. Una vez disponible Render, la evolución devolvió 87 y 93 mg/dL con diferencia de 6 mg/dL. Ambos PDF devolvieron HTTP 200 y coincidieron con los hashes del manifiesto, las fechas y los valores impresos. Neon registró una entrada nueva de auditoría normal por cada resultado, sin interceptores. Esta comprobación fue HTTP. La inspección visual de gráfica, tabla y visor continúa pendiente.
+
+## Pulido de la presentación de evolución
+
+El usuario verificó manualmente en la web publicada la gráfica y la tabla del paciente ficticio 43 de clínica 2. Vio 87 y 93 mg/dL, diferencia de 6 mg/dL, y abrió los PDF originales del 12/10/2026 y 16/11/2026. Esta evidencia precede al pulido visual.
+
+El cambio local de CU40 solo toca la plantilla Angular. Integra el encabezado y el retorno a historia clínica, distribuye filtros según el ancho y mantiene una gráfica adaptable, una tabla con desplazamiento horizontal y el acceso al informe fuente. No modifica fórmulas, mediciones, unidades, referencias, operadores ni permisos. CU39 conserva la extracción, confirmación y trazabilidad existentes. En el siguiente despliegue, repite solo la inspección visual en escritorio y móvil y comprueba los dos enlaces fuente con el paciente ficticio. No abras nuevas extracciones ni confirmaciones.

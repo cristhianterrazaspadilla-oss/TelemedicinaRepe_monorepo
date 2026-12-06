@@ -1,18 +1,21 @@
-<main class="mx-auto max-w-6xl space-y-4 p-5">
-  <a class="text-sky-800 underline" [routerLink]="['/admin/pacientes', patient(), 'hce']">Volver a historia clínica</a>
-  <h1 class="text-2xl font-semibold text-slate-900">Evolución de laboratorio</h1>
-  <section class="flex flex-wrap gap-4 rounded-xl border border-slate-200 bg-white p-4" aria-label="Filtros">
-    <label>Parámetro
-      <select class="block rounded border p-2" [ngModel]="filters().parametro" (ngModelChange)="filter('parametro', $event)">
+<main class="mx-auto min-w-0 max-w-6xl space-y-4 px-3 py-4 sm:px-6">
+  <header class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:p-5">
+    <h1 class="text-xl font-bold text-slate-900 sm:text-2xl">Evolución de laboratorio</h1>
+    <a class="inline-flex min-h-10 items-center rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold text-sky-900 hover:bg-sky-50"
+       [routerLink]="['/admin/pacientes', patient(), 'hce']">Volver a historia clínica</a>
+  </header>
+  <section class="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:grid-cols-3" aria-label="Filtros">
+    <label class="min-w-0 text-sm font-medium text-slate-700">Parámetro
+      <select class="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2" [ngModel]="filters().parametro" (ngModelChange)="filter('parametro', $event)">
         <option value="">Todos</option>
         @for (option of parameters; track option[0]) {
           <option [value]="option[0]">{{ option[1] }}</option>
         }
       </select>
     </label>
-    <label>Desde<input class="block rounded border p-2" type="date" [ngModel]="filters().desde"
+    <label class="min-w-0 text-sm font-medium text-slate-700">Desde<input class="mt-1 block w-full min-w-0 rounded-lg border border-slate-300 bg-white px-3 py-2" type="date" [ngModel]="filters().desde"
                       (ngModelChange)="filter('desde', $event)" /></label>
-    <label>Hasta<input class="block rounded border p-2" type="date" [ngModel]="filters().hasta"
+    <label class="min-w-0 text-sm font-medium text-slate-700">Hasta<input class="mt-1 block w-full min-w-0 rounded-lg border border-slate-300 bg-white px-3 py-2" type="date" [ngModel]="filters().hasta"
                       (ngModelChange)="filter('hasta', $event)" /></label>
   </section>
   @if (loading()) { <p role="status">Cargando mediciones…</p> }
@@ -20,7 +23,8 @@
   @if (data(); as value) {
     @for (notice of value.avisos; track notice) { <p class="text-sm text-slate-700">{{ notice }}</p> }
     @if (series().length) {
-      <section class="rounded-xl border border-slate-200 bg-white p-4" aria-label="Gráfica">
+      <section class="min-w-0 rounded-xl border border-slate-200 bg-white p-4" aria-labelledby="lab-chart-title">
+        <h2 id="lab-chart-title" class="mb-3 font-semibold text-slate-900">Gráfica de mediciones</h2>
         @if (units().length > 1) {
           <label>Unidad de la gráfica
             <select class="rounded border p-1.5" [ngModel]="series()[0].unidad" (ngModelChange)="unit.set($event)">
@@ -28,7 +32,7 @@
             </select>
           </label>
         }
-        <div class="relative mt-3 h-72">
+        <div class="relative mt-3 h-64 sm:h-80">
           <canvas #graph role="img" aria-label="Gráfica de mediciones exactas. Los mismos datos están disponibles en la tabla."></canvas>
         </div>
         @for (item of series(); track $index) {
@@ -45,13 +49,14 @@
         <p>{{ point.fila.valor_original }} {{ point.fila.unidad_original }} · {{ point.fila.muestra ?? 'Muestra no indicada' }}
            · {{ point.fila.metodo ?? 'Método no indicado' }}</p>
         @if (point.fila.fragmento) { <p>{{ point.fila.fragmento }}</p> }
-        <a class="font-semibold text-sky-800 underline" [routerLink]="['/admin/resultados-laboratorio', point.id_resultado]">Abrir informe fuente</a>
+        <a class="mt-2 inline-flex min-h-10 items-center rounded-lg bg-sky-800 px-3 py-2 text-sm font-semibold text-white hover:bg-sky-900" [routerLink]="['/admin/resultados-laboratorio', point.id_resultado]">Abrir informe fuente</a>
       </section>
     }
     @if (value.mediciones.length) {
-      <div class="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+      <div class="overflow-x-auto rounded-xl border border-slate-200 bg-white" tabindex="0" role="region"
+           aria-labelledby="lab-table-title">
         <table class="w-full text-left text-sm">
-          <caption class="p-3 text-left font-semibold">Mediciones confirmadas</caption>
+          <caption id="lab-table-title" class="p-4 text-left font-semibold text-slate-900">Mediciones confirmadas</caption>
           <thead class="bg-slate-100"><tr>
             <th class="p-3" scope="col">Fecha de examen</th><th class="p-3" scope="col">Parámetro</th>
             <th class="p-3" scope="col">Valor del informe</th><th class="p-3" scope="col">Referencia</th>

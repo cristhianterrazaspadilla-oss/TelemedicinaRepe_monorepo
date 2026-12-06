@@ -1,5 +1,5 @@
 import { HttpErrorResponse } from '@angular/common/http';
-import { Component, computed, effect, inject, signal, untracked } from '@angular/core';
+import { afterNextRender, Component, computed, effect, ElementRef, inject, Injector, signal, untracked, viewChild, viewChildren } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
@@ -28,6 +28,11 @@ export class AssistantPanel {
   private readonly tenant = inject(TenantService);
   private readonly router = inject(Router);
   private readonly api = inject(AssistantApi);
+  private readonly injector = inject(Injector);
+  private readonly viewport = viewChild<ElementRef<HTMLElement>>('viewport');
+  private readonly renderedMessages = viewChildren<ElementRef<HTMLElement>>('renderedMessage');
+  private following = true;
+  protected readonly unreadReply = signal(false);
   private request?: Subscription;
   private generation = 0;
   private bookingClinic: number | null = null;
@@ -63,7 +68,9 @@ export class AssistantPanel {
 
   protected toggle(): void {
     this.open.update((open) => !open);
-    if (this.open() && !this.history().length && !this.busy()) this.help('');
+    if (!this.open()) return;
+    if (!this.history().length && !this.busy()) this.help('');
+    else if (this.following && this.history().length) this.showLatestReply();
   }
 
   protected startOver(): void {
@@ -98,7 +105,7 @@ export class AssistantPanel {
       if (!booking || booking.resultado) return;
       this.add({ author: 'Tú', text });
       this.run(this.api.message(booking, text), (response) => this.setBooking(response));
-    } else if (this.canBook() && /\b(?:reservar|agendar|programar)\b/i.test(text) && !/^\s*(?:c[oó]mo|d[oó]nde)\b/i.test(text)) {
+    } else if (this.canBook() && this.wantsBooking(text)) {
       this.history.set([{ author: 'Tú', text }]);
       this.mode.set('booking');
       this.run(this.api.start().pipe(switchMap((started) => this.api.message(started, text))), (response) => {
@@ -108,6 +115,33 @@ export class AssistantPanel {
     } else {
       this.help(text);
     }
+  }
+
+  private wantsBooking(text: string): boolean {
+    if (/^[¿\s]*(?:c[oó]mo|d[oó]nde)\b/i.test(text)) return false;
+    return /\b(?:reservar|agendar|programar)\b/i.test(text) ||
+      /^[¡¿\s]*(?:quiero|necesito|me gustar[ií]a)\s+(?:una?\s+)?(?:consulta|cita)\b/i.test(text);
+  }
+
+  protected rememberScroll(): void {
+    const box = this.viewport()?.nativeElement;
+    if (box) this.following = box.scrollHeight - box.clientHeight - box.scrollTop <= 48;
+  }
+
+  protected showLatestReply(focus = false): void {
+    this.unreadReply.set(false);
+    afterNextRender(() => {
+      if (!focus && !this.following) {
+        if (this.history().at(-1)?.author === 'Asistente') this.unreadReply.set(true);
+        return;
+      }
+      const box = this.viewport()?.nativeElement;
+      const reply = this.renderedMessages().at(-1)?.nativeElement;
+      if (box && reply) {
+        box.scrollTop += reply.getBoundingClientRect().top - box.getBoundingClientRect().top - 8;
+        if (focus) reply.focus({ preventScroll: true });
+      }
+    }, { injector: this.injector });
   }
 
   protected search(preferences: Preferences): void {
@@ -125,6 +159,7 @@ export class AssistantPanel {
     if (!booking || booking.propuesta?.id !== id) return;
     this.run(this.api.confirm(booking, id), (receipt) => {
       this.booking.set({ ...booking, estado: 'REGISTRADA', opciones: [], propuesta: null, resultado: receipt });
+      this.add({ author: 'Asistente', text: 'La cita está registrada. Puedes consultarla en Mis citas.' });
     });
   }
 
@@ -157,6 +192,12 @@ export class AssistantPanel {
 
   private add(message: Message): void {
     this.history.update((items) => [...items, message].slice(-20));
+    if (message.author === 'Asistente') {
+      if (this.open() && this.following) this.showLatestReply();
+      else this.unreadReply.set(true);
+    } else if (this.following) {
+      this.showLatestReply();
+    }
   }
 
   private run<T>(observable: Observable<T>, apply: (value: T) => void): void {
@@ -191,6 +232,8 @@ export class AssistantPanel {
     this.request?.unsubscribe();
     if (close && existing && clinic) this.api.close(existing.id, clinic).subscribe({ error: () => {} });
     this.bookingClinic = null;
+    this.following = true;
+    this.unreadReply.set(false);
     this.mode.set('help');
     this.booking.set(null);
     this.busy.set(false);

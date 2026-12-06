@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "git": { "deploymentEnabled": { "fix/ayuda-laboratorio": false } },
+  "git": { "deploymentEnabled": { "fix/ayuda-laboratorio": false, "fix/pulido-fase-1-cu37-cu40": false } },
   "installCommand": "npm ci",
   "buildCommand": "npm run build:vercel",
   "outputDirectory": "dist/frontend_Telemedicina/browser",

@@ -26,6 +26,10 @@ export class BookingOptions {
     });
   }
 
+  protected submitSearch(): void {
+    if (!this.busy()) this.search.emit(this.form());
+  }
+
   protected edit<K extends keyof Preferences>(key: K, value: Preferences[K]): void {
     this.form.update((prefs) => ({ ...prefs, [key]: value }));
     this.editing.set(true);

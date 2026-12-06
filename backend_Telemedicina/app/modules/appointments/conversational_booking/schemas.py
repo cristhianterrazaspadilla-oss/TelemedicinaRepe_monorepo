@@ -63,6 +63,9 @@ class Receipt(BaseModel):
     destino: Literal["mis_citas"] = "mis_citas"
 
 
+Interpretation = Literal["validada", "respaldo", "aclaracion"]
+
+
 class BookingResponse(BaseModel):
     id: UUID
     revision: int
@@ -74,3 +77,4 @@ class BookingResponse(BaseModel):
     resultado: Receipt | None
     mensaje: str
     fuente: Literal["agenda", "gemini", "estatica"] = "agenda"
+    interpretacion: Interpretation | None = None

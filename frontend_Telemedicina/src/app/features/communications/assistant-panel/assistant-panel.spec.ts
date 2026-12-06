@@ -59,6 +59,75 @@ describe('Panel de ayuda y reservas', () => {
     expect(assistantScreen('/admin/documentos/57?tab=0')).toBe('documentos_panel');
   });
 
+  it('envía la frase exacta a reservas, hidrata el formulario y anuncia la respuesta sin mover el historial leído', async () => {
+    await TestBed.configureTestingModule({
+      imports: [AssistantPanel],
+      providers: [
+        provideRouter([]), provideHttpClient(), provideHttpClientTesting(),
+        { provide: AuthService, useValue: {
+          isAuthenticated: () => true, currentUser: () => ({ id_usuario: 12 }), isPaciente: () => true,
+        } },
+        { provide: TenantService, useValue: {
+          selectedTenantId: () => 2, clinicaId: () => 2, currentTenant: () => ({ rol: 'PACIENTE' }),
+          isClinicaActiva: () => true,
+        } },
+      ],
+    }).compileComponents();
+    const fixture = TestBed.createComponent(AssistantPanel);
+    const http = TestBed.inject(HttpTestingController);
+    const root: HTMLElement = fixture.nativeElement;
+    const button = (label: string) => Array.from(root.querySelectorAll('button'))
+      .find((item) => item.textContent?.trim() === label);
+    const booking: Booking = {
+      id: 'spanish-date', estado: 'RECOPILANDO', revision: 0, especialidades: ['Medicina familiar'],
+      opciones: [], propuesta: null, resultado: null, mensaje: 'Indica tus preferencias',
+      preferencias: { fecha: null, especialidad: null, franja: null, modalidad: null },
+    };
+    fixture.detectChanges();
+    button('Asistente')?.click();
+    http.expectOne((request) => request.url.endsWith('/asistente/ayuda')).flush({ mensaje: 'Ayuda', guias: [] });
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const message = root.querySelector<HTMLInputElement>('input[name=message]')!;
+    const phrase = 'Quiero una consulta el 12 de enero de 2027, cualquier especialidad, franja y modalidad.';
+    message.value = phrase;
+    message.dispatchEvent(new Event('input', { bubbles: true }));
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(button('Enviar')?.disabled).toBe(false);
+    button('Enviar')!.click();
+    http.expectOne((request) => request.url.endsWith('/asistente/reservas')).flush(booking);
+    const turn = http.expectOne((request) => request.url.endsWith('/spanish-date/mensaje'));
+    expect(turn.request.body).toEqual({ revision: 0, mensaje: phrase });
+    fixture.detectChanges();
+    expect(button('Enviar')?.disabled).toBe(true);
+    expect(root.textContent).toContain('Procesando…');
+    const viewport = root.querySelector<HTMLElement>('.history')!;
+    Object.defineProperties(viewport, { scrollHeight: { value: 900 }, clientHeight: { value: 300 } });
+    viewport.scrollTop = 50;
+    viewport.dispatchEvent(new Event('scroll'));
+    turn.flush({
+      ...booking, revision: 1, interpretacion: 'respaldo', mensaje: 'Conservé tus datos. No hay turnos.',
+      preferencias: { fecha: '2027-01-12', especialidad: 'CUALQUIERA', franja: 'CUALQUIERA', modalidad: 'CUALQUIERA' },
+    });
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(root.querySelector<HTMLInputElement>('input[name=date]')?.value).toBe('2027-01-12');
+    expect(root.querySelector<HTMLSelectElement>('select[name=modality]')?.value).toBe('CUALQUIERA');
+    expect(viewport.scrollTop).toBe(50);
+    expect(button('Ver respuesta nueva')).toBeDefined();
+    button('Ver respuesta nueva')?.click();
+    fixture.detectChanges();
+    expect(button('Ver respuesta nueva')).toBeUndefined();
+    button('Buscar horarios')?.click();
+    button('Buscar horarios')?.click();
+    const search = http.expectOne((request) => request.url.endsWith('/spanish-date/buscar'));
+    expect(search.request.body.preferencias.fecha).toBe('2027-01-12');
+    search.flush({ ...booking, revision: 2, mensaje: 'No hay turnos', preferencias: search.request.body.preferencias });
+    http.expectNone((request) => request.url.endsWith('/confirmar'));
+    http.verify();
+  });
+
   it('confirma la propuesta mostrada y espera el recibo incluso si hay un error y se reintenta', async () => {
     const slot: Slot = {
       id: 'slot', fecha: '2027-01-12', hora_inicio: '09:00', hora_fin: '09:30',

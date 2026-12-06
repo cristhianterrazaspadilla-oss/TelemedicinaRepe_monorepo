@@ -182,6 +182,78 @@ def test_cu38_message_http_state_and_fallback(monkeypatch):
         app.dependency_overrides.pop(booking_actor, None)
 
 
+@pytest.mark.parametrize(("text", "field", "replacement"), [
+    ("Cambia la modalidad", "modalidad", None),
+    ("Cambia la especialidad", "especialidad", None),
+    ("Cambia la franja", "franja", None),
+    ("Cambia el horario", "franja", None),
+    ("Quiero cambiar mi modalidad", "modalidad", None),
+    ("Quiero modificar la especialidad", "especialidad", None),
+    ("Modificar el horario", "franja", None),
+    ("Cambia la modalidad a teleconsulta", "modalidad", "TELECONSULTA"),
+    ("Quiero cambiar la modalidad a cualquiera", "modalidad", "CUALQUIERA"),
+    ("Modificar la especialidad a Pediatría", "especialidad", "Pediatría"),
+    ("Quiero cambiar la franja por la tarde", "franja", "TARDE"),
+])
+def test_cu38_message_change_rejects_active_proposal(monkeypatch, text, field, replacement):
+    from types import SimpleNamespace
+    from app.modules.appointments.conversational_booking.dependencies import booking_actor
+
+    stored = {"fecha": "2027-01-12", "especialidad": "Medicina familiar", "franja": "MANANA", "modalidad": "PRESENCIAL"}
+    previous_proposal, previous_slot, next_slot = (str(uuid4()) for _ in range(3))
+    slot = {
+        "id": previous_slot, "fecha": stored["fecha"], "hora_inicio": "09:00", "hora_fin": "09:30",
+        "zona": "America/La_Paz", "medico": "Médico ficticio", "especialidad": stored["especialidad"],
+        "servicio": "Consulta", "modalidad": stored["modalidad"], "precio": "0", "duracion_minutos": 30,
+    }
+    row = SimpleNamespace(
+        id=str(uuid4()), revision=3, id_clinica=2, opciones=[slot], preferencias=stored.copy(), resultado=None,
+        propuesta={"id": previous_proposal, "vence": (service.now_utc() + timedelta(minutes=4)).isoformat(),
+                   "turno": slot},
+    )
+    moment = service.local_now().replace(year=2027, month=1, day=10)
+    monkeypatch.setattr(service, "local_now", lambda: moment)
+    monkeypatch.setattr(service, "_owned", lambda *_, **__: row)
+    monkeypatch.setattr(service, "_active_session", lambda *_: None)
+    monkeypatch.setattr(service, "specialties", lambda *_: {"Medicina familiar": 1, "Pediatría": 2})
+    monkeypatch.setattr(conversational_ai, "_generate", lambda *_: None)
+    monkeypatch.setattr(service, "crear_cita", lambda *_, **__: pytest.fail("No debe intentar crear una cita"))
+    queries = []
+
+    def options(_db, _clinic, prefs, _catalog, _now):
+        queries.append(prefs.model_dump(mode="json"))
+        return [dict(slot, id=next_slot)]
+
+    monkeypatch.setattr(service, "available_slots", options)
+    db = SimpleNamespace(commit=lambda: None, rollback=lambda: None)
+    monkeypatch.setitem(app.dependency_overrides, get_db, lambda: db)
+    monkeypatch.setitem(app.dependency_overrides, booking_actor, lambda: SimpleNamespace(clinic_id=2))
+    client = TestClient(app)
+    path = f"{BASE}/{row.id}"
+    assert client.get(path).json()["propuesta"]["id"] == previous_proposal
+    chat_confirm = client.post(path + "/mensaje", json={"revision": 3, "mensaje": "Confirma la reserva"})
+    assert chat_confirm.status_code == 200
+    assert chat_confirm.json()["propuesta"]["id"] == previous_proposal
+    assert chat_confirm.json()["resultado"] is None
+
+    response = client.post(path + "/mensaje", json={"revision": 3, "mensaje": text})
+    assert response.status_code == 200
+    result = response.json()
+    assert result["revision"] == 4 and result["propuesta"] is None and result["resultado"] is None
+    assert result["preferencias"] == {**stored, field: replacement}
+    if replacement is None:
+        assert result["interpretacion"] == "aclaracion" and result["estado"] == "RECOPILANDO"
+        assert result["mensaje"] == f"Aclara estos datos: {service.PREFERENCE_LABELS[field]}."
+        assert result["opciones"] == [] and not queries
+    else:
+        assert result["estado"] == "OPCIONES"
+        assert queries == [{**stored, field: replacement}]
+        assert [option["id"] for option in result["opciones"]] == [next_slot]
+
+    assert client.post(path + "/confirmar", json={"propuesta_id": previous_proposal}).status_code == 409
+    assert client.post(path + "/propuesta", json={"revision": 4, "opcion_id": previous_slot}).status_code == 409
+
+
 @pytest.fixture(scope="module")
 def postgres():
     url = os.environ.get("TEST_CU25_POSTGRES_URL")

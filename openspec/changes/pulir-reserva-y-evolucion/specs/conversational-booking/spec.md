@@ -25,3 +25,18 @@ The panel SHALL show processing, serialize user requests and indicate new replie
 - **GIVEN** a patient following the end of the panel
 - **WHEN** a response arrives
 - **THEN** the response is brought into view and slot cards identify doctor, specialty, service and duration.
+
+### Requirement: Explicit preference changes invalidate outstanding proposals
+The system SHALL invalidate the outstanding proposal and its options when the user requests a change to a booking preference.
+
+#### Scenario: Replacement value is missing
+- **GIVEN** an active proposal and a request to change a specific preference without a new value
+- **WHEN** the booking assistant receives the message
+- **THEN** it clears the requested preference, preserves all other preferences, and asks only for its replacement
+- **AND THEN** attempting to confirm the previous proposal is rejected.
+
+#### Scenario: Valid replacement value is provided
+- **GIVEN** an active proposal and a request with a valid replacement preference
+- **WHEN** the booking assistant receives the message
+- **THEN** it searches again with the replacement and the other saved preferences
+- **AND THEN** the previous proposal remains invalid.

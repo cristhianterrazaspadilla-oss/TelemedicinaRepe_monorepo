@@ -22,13 +22,13 @@ NO_PREFERENCE = re.compile(
     r"no tengo preferencias?(?:\s+(?:de|por))?)\s+(?:" + INDEPENDENT_FIELDS + r")"
     r"(?:(?:,\s*(?:y\s+)?|\s+y\s+)(?:" + INDEPENDENT_FIELDS + r"))*\b"
 )
-POSTPOSED = re.compile(r"\b(" + INDEPENDENT_FIELDS + r")\s+(?:cualquiera|indiferente|sin preferencias?)\b")
-CHANGE_FIELD = {
-    "fecha": ("otra fecha", "cambia la fecha", "cambiar la fecha"),
-    "especialidad": ("otra especialidad",),
-    "franja": ("otra franja", "otro horario"),
-    "modalidad": ("otra modalidad",),
-}
+POSTPOSED = re.compile(
+    r"\b(" + INDEPENDENT_FIELDS + r")(?:\s+(?:a|por))?\s+(?:cualquiera|indiferente|sin preferencias?)\b"
+)
+CHANGE_FIELD = re.compile(
+    r"\b(?:(?:cambia(?:r|me)?|modifica(?:r|me)?)\s+(?:(?:de|la|el|mi|una?)\s+){0,2}|otr[ao]\s+)"
+    r"(fecha|especialidad|franja|modalidad|horario|hora)\b"
+)
 FIELD_ORDER = ("especialidad", "fecha", "franja", "modalidad")
 CLAUSE = re.compile(r"[,;.!]|\bpero\b")
 NEGATION = re.compile(r"\b(?:no|sin|excepto|antes|despues)\b")
@@ -115,8 +115,9 @@ def parse_message(message: str, catalog: dict[str, int], today: date) -> ParsedM
         for field, values in found.items():
             choices[field].update(values)
 
+    requested_changes = {"franja" if field in {"horario", "hora"} else field for field in CHANGE_FIELD.findall(text)}
     for field, values in choices.items():
-        if len(values) > 1 or (not values and any(contains_phrase(text, term) for term in CHANGE_FIELD.get(field, ()))):
+        if len(values) > 1 or (field in requested_changes and not values):
             unresolved.add(field)
     stable = {field: next(iter(values)) for field, values in choices.items() if values and field not in unresolved}
     prefs = Preferences.model_validate(stable)

@@ -145,3 +145,106 @@ def test_comparison_and_permission():
     with pytest.raises(HTTPException) as denied:
         answer(HelpRequest(pantalla="mi_lista_espera", mensaje="¿Para qué sirve esta pantalla?"), "paciente", set())
     assert denied.value.status_code == 403
+
+
+def test_model_can_interpret_appointment_paraphrase(actors, monkeypatch):
+    monkeypatch.setattr(conversational_ai, "select_guides", lambda *_: GuideSelection(
+        intencion="consultar", guias=[], consulta=QuerySelection(operacion="citas", periodo="proximas", limite=1),
+    ))
+    user = "anapaciente1"
+    reply = turn(actors, user, "¿A qué hora debo presentarme con el médico?")
+    assert reply["intencion"] == "consultar" and reply["fuente"] == "gemini"
+    tomorrow = (datetime.now(LOCAL_TZ).date() + timedelta(days=1)).isoformat()
+    source = actors.client.get("/api/v1/citas", headers=actors.headers[user], params={
+        "fecha": tomorrow, "estado": "PENDIENTE",
+    }).json()
+    assert [record["hora"] for record in reply["registros"]] == [source["items"][0]["hora_inicio"]] == ["09:00"]
+    assert [record["fecha"] for record in reply["registros"]] == [tomorrow]
+
+
+@pytest.mark.parametrize("state", ["canceladas", "confirmadas", "pendientes", "completadas"])
+def test_negated_state_requires_a_positive_filter(actors, monkeypatch, state):
+    monkeypatch.setattr(conversational_ai, "select_guides", lambda *_: None)
+    reply = turn(actors, "anapaciente1", f"Muéstrame mis citas que no estén {state}")
+    assert reply["intencion"] == "aclarar" and reply["contexto"]
+    assert not reply["registros"] and not reply["acciones"]
+
+
+def test_clarify_new_date_and_keep_status(actors, monkeypatch):
+    monkeypatch.setattr(conversational_ai, "select_guides", lambda *_: None)
+    user = "anapaciente1"
+    first = turn(actors, user, "¿Tengo citas el 12/01?")
+    assert first["intencion"] == "aclarar" and first["contexto"]
+    assert not first["registros"]
+    clarified = turn(actors, user, "12 de enero de 2027", first["contexto"])
+    assert clarified["intencion"] == "consultar"
+    assert clarified["acciones"][0]["filtros"]["fecha"] == "2027-01-12"
+    source = actors.client.get("/api/v1/citas", headers=actors.headers[user], params={"fecha": "2027-01-12"}).json()
+    assert [row["hora"] for row in clarified["registros"]] == [row["hora_inicio"] for row in source["items"][:2]]
+
+    pending = turn(actors, user, "¿Tengo citas pendientes el 12/01?")
+    day = (datetime.now(LOCAL_TZ).date() + timedelta(days=1)).isoformat()
+    clarified = turn(actors, user, day, pending["contexto"])
+    assert clarified["acciones"][0]["filtros"]["estado"] == "PENDIENTE"
+    assert [row["hora"] for row in clarified["registros"]] == ["09:00"]
+    assert not turn(actors, "mariopaciente2", day, pending["contexto"])["registros"]
+    assert not turn(actors, "elenapaciente3", day, pending["contexto"])["registros"]
+
+
+def test_clarify_status_without_losing_date(actors, monkeypatch):
+    monkeypatch.setattr(conversational_ai, "select_guides", lambda *_: None)
+    user = "anapaciente1"
+    first = turn(actors, user, "¿Tengo citas canceladas o confirmadas mañana?")
+    assert first["intencion"] == "aclarar" and first["contexto"]
+    assert not first["registros"]
+    clarified = turn(actors, user, "Confirmadas", first["contexto"])
+    tomorrow = (datetime.now(LOCAL_TZ).date() + timedelta(days=1)).isoformat()
+    assert clarified["acciones"][0]["filtros"]["fecha"] == tomorrow
+    assert [row["hora"] for row in clarified["registros"]] == ["10:00"]
+    assert [row["estado"] for row in clarified["registros"]] == ["CONFIRMADA"]
+
+
+@pytest.mark.parametrize(("user", "phrase", "operation"), [
+    ("anapaciente1", "¿Puedes anular lo que ya tengo agendado?", "citas"),
+    ("anapaciente1", "Mueve mi turno al viernes", "citas"),
+    ("anapaciente1", "¿A qué hora debe presentarse otro paciente?", "agenda"),
+    ("rosaadmin1", "¿A qué hora debo presentarme con el médico?", "citas"),
+    ("mariopaciente2", "12 de enero de 2027", "citas"),
+])
+def test_untrusted_model_cannot_read_without_scope_or_for_write(actors, monkeypatch, user, phrase, operation):
+    def unexpected_read(*_args, **_kwargs):
+        pytest.fail("La consulta no está autorizada para este mensaje")
+
+    monkeypatch.setattr(conversational_ai, "select_guides", lambda *_: GuideSelection(
+        intencion="consultar", guias=[], consulta=QuerySelection(operacion=operation),
+    ))
+    monkeypatch.setattr("app.modules.communications.contextual_help.queries._records", unexpected_read)
+    response = turn(actors, user, phrase)
+    assert response["intencion"] != "consultar" and not response["registros"]
+    assert all(action["tipo"] != "reservar" for action in response["acciones"])
+
+
+def test_payment_and_ambiguous_followup_keep_both_pending_filters(actors, monkeypatch):
+    monkeypatch.setattr(conversational_ai, "select_guides", lambda *_: None)
+    user = "anapaciente1"
+    first = turn(actors, user, "¿Tengo citas sin pagar el 12/01?")
+    assert first["intencion"] == "aclarar" and first["contexto"] and not first["registros"]
+    tomorrow = (datetime.now(LOCAL_TZ).date() + timedelta(days=1)).isoformat()
+    second = turn(actors, user, tomorrow, first["contexto"])
+    assert second["intencion"] == "aclarar" and "estado de cita" in second["mensaje"]
+    assert not second["registros"]
+    resolved = turn(actors, user, "Solo las pendientes", second["contexto"])
+    assert resolved["acciones"][0]["filtros"]["fecha"] == tomorrow
+    assert [record["hora"] for record in resolved["registros"]] == ["09:00"]
+
+
+def test_full_read_after_paging_words_does_not_reuse_unrelated_context(actors, monkeypatch):
+    monkeypatch.setattr(conversational_ai, "select_guides", lambda *_: None)
+    user = "anapaciente1"
+    docs = turn(actors, user, "¿Qué documentos tengo disponibles?")
+    first = turn(actors, user, "Muéstrame todas mis citas sin pagar", docs["contexto"])
+    assert first["intencion"] == "aclarar" and not first["registros"]
+    assert "estado del pago" in first["mensaje"]
+    resolved = turn(actors, user, "Confirmadas", first["contexto"])
+    assert resolved["acciones"][0]["id"] == "mis_citas"
+    assert [record["estado"] for record in resolved["registros"]] == ["CONFIRMADA"]

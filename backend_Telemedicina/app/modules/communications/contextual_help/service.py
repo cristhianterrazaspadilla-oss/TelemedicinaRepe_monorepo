@@ -5,8 +5,8 @@ from fastapi import HTTPException
 
 from app.core import conversational_ai
 from .catalog import AUTHENTICATED, CATALOG, PURPOSES
-from .queries import QueryActor, execute, listing_action, query_hint
-from .schemas import Guide, GuideSelection, HelpAction, HelpRequest, HelpResponse, QueryContext
+from .queries import QueryActor, allows_query, execute, listing_action, query_fragment, query_hint
+from .schemas import Guide, GuideSelection, HelpAction, HelpRequest, HelpResponse, Operation, QueryContext
 
 logger = logging.getLogger(__name__)
 
@@ -74,13 +74,18 @@ def _introduction(text: object, replacement: str) -> str:
 def _selection_rejection(
     selection: GuideSelection, available: dict[str, Guide], expected: list[str], *,
     can_book: bool, follow_up: bool, discovery_turn: bool,
+    read_operations: set[Operation], accepts_query: bool,
 ) -> str | None:
     ids = set(selection.guias)
     if len(ids) != len(selection.guias) or ids - available.keys():
         return "ids_rechazados"
 
     intent = selection.intencion
-    if intent == "consultar" or selection.consulta is not None:
+    if intent == "consultar":
+        if not accepts_query or not selection.consulta or ids:
+            return "intencion_rechazada"
+        return None if selection.consulta.operacion in read_operations else "consulta_rechazada"
+    if selection.consulta is not None:
         return "intencion_rechazada"
     if len(ids) not in _INTENT_GUIDE_COUNTS[intent] or (discovery_turn and intent != "descubrir"):
         return "intencion_rechazada"
@@ -117,7 +122,8 @@ def answer(
         raise HTTPException(422, "Pantalla desconocida")
     entries = [entry for entry in CATALOG if role in entry.roles
                and entry.permissions <= permissions and (not entry.active_doctor or active_doctor)]
-    query_destinations = set(query_actor.allowed().values()) if query_actor else set()
+    operations = query_actor.allowed() if query_actor else {}
+    query_destinations = set(operations.values())
     available = {
         entry.guide.id: entry.guide.model_copy(update={"consulta_disponible": True})
         if entry.guide.destino in query_destinations else entry.guide
@@ -195,7 +201,12 @@ def answer(
         return HelpResponse(mensaje="¿Qué dos apartados autorizados quieres comparar?", intencion="aclarar")
 
     if follow_up and not matches:
-        if query_actor and previous_query and previous_query.operacion in query_actor.allowed():
+        if previous_query and previous_query.operacion in operations:
+            if previous_query.por_aclarar:
+                result = HelpResponse(mensaje="Completa primero el dato solicitado para abrir la consulta con sus filtros.",
+                                      intencion="aclarar", puede_reservar=can_book)
+                result._query = previous_query
+                return result
             action = listing_action(previous_query, query_actor)
             result = HelpResponse(mensaje="Puedes abrir el listado con el contexto de tu consulta.",
                                   intencion="abrir", acciones=[action], puede_reservar=can_book)
@@ -222,54 +233,65 @@ def answer(
         "temas_previos": [guide.id for guide in prior],
         "coincidencias": [guide.id for guide in matches],
         "puede_reservar": can_book,
-        "operaciones": list(query_actor.allowed()) if query_actor else [],
+        "operaciones": list(operations),
         "operacion_previa": previous_query.operacion if previous_query else None,
+        "filtros_por_aclarar": previous_query.por_aclarar if previous_query else [],
         "guias": [{"id": entry.guide.id, "titulo": entry.guide.titulo, "terminos": entry.terms}
                   for entry in entries],
     }, GuideSelection)
     greeting = bool(GREETING.fullmatch(question))
     discovery_turn = greeting or bool(DISCOVERY.fullmatch(question))
     discovery_intro = "¡Hola! Puedo orientarte sobre estas funciones." if greeting else "Puedo orientarte sobre estas funciones."
-    if hint:
-        candidate = selection.consulta if isinstance(selection, GuideSelection) and selection.intencion == "consultar" else None
-        valid = bool(candidate and not selection.guias and candidate.operacion == hint.operacion
-                     and candidate.seguimiento in {None, hint.seguimiento})
-        if candidate and not valid:
-            logger.warning("CU37 Gemini motivo=consulta_rechazada")
-        query = candidate.model_copy(update={"seguimiento": hint.seguimiento}) if valid else hint
+    rejected = None
+    candidate = None
+    if isinstance(selection, GuideSelection):
+        accepts_query = bool(operations and not discovery_turn and allows_query(question)
+                             and (previous_query or not query_fragment(question)))
+        rejected = _selection_rejection(
+            selection, available, [guide.id for guide in matches],
+            can_book=can_book, follow_up=follow_up, discovery_turn=discovery_turn,
+            read_operations=set(operations), accepts_query=accepts_query,
+        )
+        if not rejected and selection.intencion == "consultar":
+            candidate = selection.consulta
+            if (hint and (candidate.operacion != hint.operacion or candidate.seguimiento not in {None, hint.seguimiento})
+                or not hint and candidate.seguimiento):
+                rejected, candidate = "consulta_rechazada", None
+        if rejected:
+            logger.warning("CU37 Gemini motivo=%s", rejected)
+
+    if query_actor and (candidate or hint):
+        query = candidate or hint
+        if candidate and hint:
+            query = candidate.model_copy(update={"seguimiento": hint.seguimiento})
         reply, reply._query = execute(question, query, query_actor, previous_query)
-        reply.fuente = "gemini" if valid else "estatica"
+        reply.fuente = "gemini" if candidate else "estatica"
         reply.puede_reservar = can_book
         if selection is None:
             reply.mensaje = "La orientación automática no está disponible. " + reply.mensaje
         return reply
-    if isinstance(selection, GuideSelection):
-        expected = [guide.id for guide in matches]
-        rejected = _selection_rejection(selection, available, expected, can_book=can_book,
-                                        follow_up=follow_up, discovery_turn=discovery_turn)
-        if rejected:
-            logger.warning("CU37 Gemini motivo=%s", rejected)
-        else:
-            intent = selection.intencion
-            if intent in {"orientar", "abrir"}:
-                intro = _introduction(selection.introduccion, "Aquí tienes una guía.")
-                return orient(available[selection.guias[0]], opening=follow_up or intent == "abrir",
-                              source="gemini", intro=intro)
-            if intent == "aclarar":
-                intro = _introduction(selection.introduccion, "¿A cuál de estas funciones te refieres?")
-                return clarify([available[key] for key in selection.guias], "gemini", intro)
-            if intent == "descubrir":
-                return discover(_introduction(selection.introduccion, discovery_intro), "gemini")
-            if intent == "reservar":
-                if not re.search(r"\b(?:no|confirm\w*|mis citas|mi cita|ya tengo)\b", question):
-                    if not question.startswith(("como ", "donde ", "que ")):
-                        return HelpResponse(mensaje="Vamos a buscar una consulta.", intencion="reservar",
-                                            acciones=[BOOKING], fuente="gemini", puede_reservar=True)
-                return HelpResponse(mensaje="¿Quieres consultar tus citas o buscar una nueva consulta?",
-                                    intencion="aclarar", acciones=[_suggestion(available["mis_citas"]), BOOKING],
-                                    fuente="gemini", puede_reservar=True)
-            return HelpResponse(mensaje="No encuentro una función verificada para esa consulta. ¿Qué pantalla o tarea necesitas?",
-                                intencion="fuera_de_alcance", fuente="gemini", puede_reservar=can_book)
+
+    if isinstance(selection, GuideSelection) and not rejected:
+        intent = selection.intencion
+        if intent in {"orientar", "abrir"}:
+            intro = _introduction(selection.introduccion, "Aquí tienes una guía.")
+            return orient(available[selection.guias[0]], opening=follow_up or intent == "abrir",
+                          source="gemini", intro=intro)
+        if intent == "aclarar":
+            intro = _introduction(selection.introduccion, "¿A cuál de estas funciones te refieres?")
+            return clarify([available[key] for key in selection.guias], "gemini", intro)
+        if intent == "descubrir":
+            return discover(_introduction(selection.introduccion, discovery_intro), "gemini")
+        if intent == "reservar":
+            if not re.search(r"\b(?:no|confirm\w*|mis citas|mi cita|ya tengo)\b", question):
+                if not question.startswith(("como ", "donde ", "que ")):
+                    return HelpResponse(mensaje="Vamos a buscar una consulta.", intencion="reservar",
+                                        acciones=[BOOKING], fuente="gemini", puede_reservar=True)
+            return HelpResponse(mensaje="¿Quieres consultar tus citas o buscar una nueva consulta?",
+                                intencion="aclarar", acciones=[_suggestion(available["mis_citas"]), BOOKING],
+                                fuente="gemini", puede_reservar=True)
+        return HelpResponse(mensaje="No encuentro una función verificada para esa consulta. ¿Qué pantalla o tarea necesitas?",
+                            intencion="fuera_de_alcance", fuente="gemini", puede_reservar=can_book)
 
     fallback = (
         "La orientación automática no está disponible." if selection is None

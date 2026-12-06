@@ -24,6 +24,19 @@ The system SHALL offer bounded read operations for appointments, the doctor's da
 - **WHEN** the provider suggests an unknown operation or out-of-scope identifier
 - **THEN** the backend rejects it without executing an unauthorized operation
 
+#### Scenario: A natural paraphrase asks for an authorized read
+- **WHEN** the provider identifies a registered read from the actor's paraphrase without a local vocabulary match
+- **THEN** the server validates its operation, scope and parameters and executes the read only if they are applicable
+- **AND** an explicit write request cannot be interpreted as a read
+
+#### Scenario: A negated state cannot become an inclusive state filter
+- **WHEN** an actor asks for appointments excluding an appointment status or an unsupported payment filter
+- **THEN** the server asks for an explicit positive appointment status without querying records
+
+#### Scenario: A short answer resolves a pending filter
+- **WHEN** an actor supplies only the date or positive status requested by a previous clarification
+- **THEN** the server resumes the signed operation with its other verified filters and revalidates scope before querying
+
 ### Requirement: Reservation remains explicit
 
 The system SHALL keep appointment confirmation gated by the existing CU38 confirmation button.

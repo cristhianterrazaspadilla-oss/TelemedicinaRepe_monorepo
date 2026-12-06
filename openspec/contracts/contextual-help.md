@@ -23,3 +23,8 @@ Gemini puede proponer solo estas operaciones registradas: `citas`, `agenda`, `do
 Las citas usan el mismo alcance que CU25. La agenda diaria resume citas propias del médico para la fecha indicada. Administración y recepción precisan fecha para la consulta acotada de la clínica. Documentos usa la titularidad y permisos de CU12 y muestra tipo y fecha. La espera usa CU07 con waitlist:read, clínica efectiva y titularidad del paciente. La consulta informativa no realiza escrituras. Si no se puede establecer una operación o un filtro seguro, el servidor pide precisión o muestra orientación estática.
 
 Ejemplo de solicitud: `{"pantalla":"mis_citas","mensaje":"¿Cuáles son mis dos próximas citas pendientes?"}`.
+
+
+Una paráfrasis puede activar una operación aunque el detector local no la reconozca. La propuesta de Gemini debe cumplir el esquema, coincidir con los permisos actuales y tener parámetros aplicables a la operación. El detector local sigue disponible para peticiones explícitas y para el respaldo; una solicitud de escritura o de acceso a datos ajenos no habilita una lectura. Los filtros de fecha y estado se corroboran con el mensaje o con el contexto firmado. Ante una referencia insuficiente se pide un dato concreto.
+
+El contrato de filtros de cita admite un único estado inclusivo. Una exclusión («no estén canceladas», «excepto las confirmadas»), varios estados o una referencia al pago requieren aclaración y no devuelven tarjetas. Una fecha ambigua y un estado pendiente se representan en el contexto firmado junto con los filtros fiables. La respuesta puede contener solo la fecha o el estado solicitado. El contexto pendiente no habilita navegación filtrada hasta resolver la aclaración; se revalida la sesión en cada turno.

@@ -61,11 +61,18 @@ class QuerySelection(BaseModel):
     seguimiento: Literal["siguiente", "mas", "todas"] | None = None
     limite: int | None = Field(default=None, ge=1, le=8)
 
+    @model_validator(mode="after")
+    def applicable_filters(self) -> Self:
+        if self.operacion not in {"citas", "agenda"} and (self.periodo or self.estado):
+            raise ValueError("La operación no admite período ni estado de cita")
+        return self
+
 
 class QueryContext(BaseModel):
     operacion: Operation
     filtros: QueryFilters
     offset: int = Field(default=0, ge=0, le=40)
+    por_aclarar: list[Literal["fecha", "estado"]] = Field(default_factory=list, max_length=2)
 
 
 class HelpAction(BaseModel):

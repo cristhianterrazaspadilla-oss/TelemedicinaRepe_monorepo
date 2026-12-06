@@ -9,6 +9,9 @@
     <ol class="ml-5 list-decimal text-sm">
       @for (step of guide.pasos; track step) { <li>{{ step }}</li> }
     </ol>
+    @if (guide.diferencia && !guide.errores.includes(guide.diferencia)) {
+      <p class="mt-2 text-sm">{{ guide.diferencia }}</p>
+    }
     @for (error of guide.errores; track error) { <p class="mt-2 text-sm">{{ error }}</p> }
   </details>
 }

@@ -6,7 +6,8 @@ from fastapi import HTTPException
 from app.core import conversational_ai
 from .catalog import AUTHENTICATED, CATALOG, PURPOSES
 from .queries import CLARIFICATION_PROMPTS, QueryActor, allows_query, execute, listing_action, query_fragment, query_hint
-from .schemas import Guide, GuideSelection, HelpAction, HelpRequest, HelpResponse, Operation, QueryContext
+from .schemas import Guide, GuideSelection, HelpAction, HelpRequest, HelpResponse, Operation, QueryContext, QuickAccess
+from .topics import CONCEPTUAL, NEXT_STEP, identify_topics
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +40,7 @@ BOOKING_REQUEST = re.compile(
     r"(?:(?:reservar|agendar|programar|sacar|pedir|solicitar)\s+)?(?:un[ao]?\s+)?(?:cita|consulta|turno)\b"
     r"|(?:reservar|agendar|programar)\s+(?:un[ao]?\s+)?(?:cita|consulta|turno)\b)"
 )
-CURRENT_SCREEN = re.compile(r"\b(?:esta pantalla|esta seccion|este apartado|que puedo hacer aqui|como empiezo aqui|para que sirve aqui|soy nuevo.*aqui)\b")
+CURRENT_SCREEN = re.compile(r"\b(?:esta pantalla|esta seccion|este apartado|que hago aqui|que puedo hacer aqui|como empiezo aqui|para que sirve aqui|soy nuevo.*aqui)\b")
 COMPARISON = re.compile(r"\b(?:diferencia(?:s)?|distingue|compara|comparar)\b")
 FOLLOW_UP = re.compile(r"^(?:y\s+)?(?:como|donde)\s+(?:entro|accedo|llego|lo veo|la veo|lo abro|la abro|hago|sigo)\b")
 OPEN_QUERY_LIST = re.compile(
@@ -108,15 +109,29 @@ def _selection_rejection(
         return "intencion_rechazada"
     if expected and intent in {"descubrir", "aclarar", "fuera_de_alcance"}:
         return "intencion_rechazada"
+    if intent == "aclarar" and not ids <= set(expected):
+        return "ids_rechazados"
     if intent == "reservar" and (not can_book or follow_up):
         return "intencion_rechazada"
-    if expected and intent in {"orientar", "abrir"} and selection.guias != expected:
+    if intent in {"orientar", "abrir"} and selection.guias != expected:
         return "ids_rechazados"
     return None
 
 
 def _suggestion(guide: Guide) -> HelpAction:
     return HelpAction(tipo="orientar", id=guide.id, etiqueta=guide.titulo)
+
+
+def _guide_action(guide: Guide) -> HelpAction:
+    labels = {
+        "inicio": "Volver a la portada",
+        "resultados_laboratorio": "Abrir resultados de laboratorio",
+        "alta_laboratorio": "Abrir formulario de laboratorio",
+        "especialistas": "Abrir búsqueda de especialistas",
+        "solicitar_ficha": "Abrir formulario de ficha",
+        "baja": "Abrir solicitud de baja",
+    }
+    return HelpAction(tipo="abrir", id=guide.destino, etiqueta=labels.get(guide.destino, f"Abrir {guide.titulo}"))
 
 
 def _discovery(available: dict[str, Guide], role: str, screen: str, can_book: bool, page: int):
@@ -146,6 +161,12 @@ def answer(
         if entry.guide.destino in query_destinations else entry.guide
         for entry in entries
     }
+    if role == "admin":
+        available["agenda"] = available["agenda"].model_copy(update={
+            "proposito": "En administración, Agenda muestra solicitudes de bloqueo y su estado.",
+            "pasos": ["Abre Agenda desde el panel.", "Revisa las solicitudes pendientes para aprobarlas o rechazarlas."],
+            "diferencia": "Consultas muestra las citas registradas.",
+        })
     if role not in SCREENS[request.pantalla] or (
         request.pantalla != "inicio" and request.pantalla != "panel_admin" and request.pantalla not in available
     ):
@@ -194,11 +215,10 @@ def answer(
         )
 
     def orient(guide: Guide, *, opening=False, source="estatica", intro=""):
-        destination_label = "Volver a la portada" if guide.destino == "inicio" else f"Abrir {guide.titulo}"
-        action = HelpAction(tipo="abrir", id=guide.destino, etiqueta=destination_label)
+        action = _guide_action(guide)
         if opening:
             instruction = (guide.pasos[0] if guide.destino == "inicio" else
-                           f"Usa el botón para abrir {guide.titulo}.")
+                           f"Pulsa «{action.etiqueta}».")
         elif request.pantalla == guide.id:
             step = guide.pasos[1] if len(guide.pasos) > 1 else guide.pasos[0]
             instruction = f"{guide.proposito} {step}"
@@ -210,6 +230,25 @@ def answer(
             fuente=source, puede_reservar=can_book,
         )
 
+    def explain(guide: Guide, *, next_step=False):
+        position = int(request.pantalla == guide.id) + int(next_step)
+        step = guide.pasos[min(position, len(guide.pasos) - 1)]
+        if next_step:
+            message = f"Para continuar en {guide.titulo}, sigue este paso: {step}"
+        else:
+            message = " ".join(part for part in (guide.proposito, guide.diferencia, step) if part)
+        result = HelpResponse(mensaje=message, intencion="orientar", guias=[guide],
+                              acciones=[_guide_action(guide)], puede_reservar=can_book)
+        if previous_query and operations.get(previous_query.operacion) == guide.id:
+            result._query = previous_query
+        return result
+
+    def restricted(guides: list[Guide]) -> HelpResponse:
+        return HelpResponse(
+            mensaje=f"«{guides[0].titulo}» no está disponible para tu rol o tus permisos en esta sesión.",
+            intencion="fuera_de_alcance", puede_reservar=can_book,
+        )
+
     if request.tema:
         if request.tema not in available:
             known = any(entry.guide.id == request.tema for entry in CATALOG)
@@ -218,7 +257,10 @@ def answer(
     if request.pagina is not None:
         return discover()
     if not request.mensaje:
-        return HelpResponse(mensaje="¿En qué te puedo ayudar?", intencion="bienvenida", puede_reservar=can_book)
+        _, actions, more = _discovery(available, role, request.pantalla, can_book, 0)
+        shortcuts = QuickAccess(acciones=[action for action in actions if action.tipo == "orientar"], tiene_mas=more)
+        return HelpResponse(mensaje="¿En qué te puedo ayudar?", intencion="bienvenida",
+                            accesos_rapidos=shortcuts, puede_reservar=can_book)
 
     question = conversational_ai.normalized(request.mensaje).strip(" ¿?¡!")
     if SENSITIVE.search(question) or "\n" in question or len(question) > 240:
@@ -234,26 +276,43 @@ def answer(
     if request.pantalla == "resultados_laboratorio" and question.rstrip(" .") in {"mediciones", "evolucion"}:
         question = question.rstrip(" .") + " de laboratorio"
 
-    if CURRENT_SCREEN.search(question):
-        if request.pantalla in available:
-            return orient(available[request.pantalla])
-        return HelpResponse(
-            mensaje=f'{PURPOSES["inicio"]} Empieza por uno de los accesos de la portada o pulsa Ayuda.',
-            intencion="orientar", puede_reservar=can_book,
-        )
-
-    matches = [available[entry.guide.id] for entry in entries
-               if any(conversational_ai.contains_phrase(question, term) for term in entry.terms)]
+    subjects = identify_topics(question, available)
+    matches = [guide for guide in subjects if guide.id in available]
+    denied = [guide for guide in subjects if guide.id not in available]
     follow_up = bool(FOLLOW_UP.match(question))
+
     if COMPARISON.search(question):
-        if len(matches) == 2:
+        if len(subjects) == 2:
+            explanation = " ".join(guide.proposito for guide in subjects)
+            if denied:
+                explanation += " " + restricted(denied).mensaje
+                if len(denied) == 2:
+                    explanation += f" «{denied[1].titulo}» tampoco está disponible en esta sesión."
+            return HelpResponse(mensaje=explanation, intencion="orientar", guias=matches,
+                                acciones=[_guide_action(guide) for guide in matches], puede_reservar=can_book)
+        return clarify(matches[:3], intro="¿Qué dos apartados quieres comparar?")
+
+    if denied and not matches:
+        return restricted(denied)
+    if denied:
+        options = ", ".join(guide.titulo for guide in matches)
+        return clarify(matches[:3], intro=f"{restricted(denied).mensaje} ¿Quieres ayuda sobre {options}?")
+
+    next_step = bool(NEXT_STEP.match(question))
+    if CURRENT_SCREEN.search(question) or CONCEPTUAL.search(question) or next_step:
+        current = available.get(request.pantalla)
+        targets = matches or ([current] if CURRENT_SCREEN.search(question) and current else prior)
+        if not targets and current:
+            targets = [current]
+        if len(targets) == 1:
+            return explain(targets[0], next_step=next_step)
+        if CURRENT_SCREEN.search(question) and not targets:
             return HelpResponse(
-                mensaje=" ".join(guide.proposito for guide in matches),
-                intencion="orientar", guias=matches, acciones=[
-                    HelpAction(tipo="abrir", id=guide.destino, etiqueta=f"Abrir {guide.titulo}") for guide in matches
-                ], puede_reservar=can_book,
+                mensaje=f'{PURPOSES["inicio"]} Empieza por uno de los accesos de la portada o pulsa Ayuda.',
+                intencion="orientar", puede_reservar=can_book,
             )
-        return HelpResponse(mensaje="¿Qué dos apartados autorizados quieres comparar?", intencion="aclarar")
+        return clarify(targets[:3], intro="¿De qué apartado quieres que te explique el funcionamiento?"
+                       if not targets else "")
 
     asks_for_list = bool(OPEN_QUERY_LIST.fullmatch(question))
     if asks_for_list or (follow_up and not matches):
@@ -313,7 +372,8 @@ def answer(
         if not rejected and selection.intencion == "consultar":
             candidate = selection.consulta
             if (hint and (candidate.operacion != hint.operacion or candidate.seguimiento not in {None, hint.seguimiento})
-                or not hint and candidate.seguimiento):
+                or not hint and (candidate.seguimiento or matches and
+                                 operations.get(candidate.operacion) not in {guide.id for guide in matches})):
                 rejected, candidate = "consulta_rechazada", None
         if rejected:
             logger.warning("CU37 Gemini motivo=%s", rejected)

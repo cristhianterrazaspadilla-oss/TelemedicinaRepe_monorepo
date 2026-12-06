@@ -15,6 +15,8 @@ from app.modules.medical_records.clinical_documents.service import DocumentServi
 
 from .schemas import HelpAction, HelpRecord, HelpResponse, Operation, QueryContext, QueryFilters, QuerySelection
 
+from .topics import CONCEPTUAL, NEXT_STEP
+
 LOCAL_TZ = ZoneInfo("America/La_Paz")
 DEFAULT_LIMIT = 2
 MAX_LIMIT = 8
@@ -47,7 +49,8 @@ NEGATED_STATE = re.compile(
 GUIDANCE = re.compile(r"^(?:como|donde|para que|que diferencia|que puedo hacer|que es)\b")
 EXPLICIT_GUIDANCE = re.compile(
     r"^(?:para que|que diferencia|que puedo hacer|que es)\b|"
-    r"^(?:como|donde)\s+(?:puedo\s+)?(?:entro|entrar|consulto|consultar|veo|ver|accedo|acceder|abro|abrir|encuentro|encontrar)\b"
+    r"\b(?:como|donde)\s+(?:puedo\s+)?(?:entro|entrar|consulto|consultar|veo|ver|accedo|acceder|"
+    r"abro|abrir|encuentro|encontrar|uso|usar|utilizo|utilizar|genero|generar)\b"
 )
 PAGING = re.compile(r"^(?:y )?(?:(?:la|el) siguiente|siguiente|las siguientes|(?:muestrame |ver )?(?:tod[ao]s|mas))\b")
 DATE_PROMPT = "¿Qué fecha quieres consultar? Indica el día completo, con el año."
@@ -102,7 +105,8 @@ def _requested_date(question: str, today: date) -> date | None:
 
 
 def allows_query(question: str) -> bool:
-    return not (WRITE_OR_FOREIGN.search(question) or EXPLICIT_GUIDANCE.match(question))
+    return not (WRITE_OR_FOREIGN.search(question) or EXPLICIT_GUIDANCE.match(question)
+                or CONCEPTUAL.search(question) or NEXT_STEP.match(question))
 
 
 def _fragment_text(question: str) -> str:

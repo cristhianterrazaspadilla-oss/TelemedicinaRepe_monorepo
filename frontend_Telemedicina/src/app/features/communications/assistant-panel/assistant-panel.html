@@ -25,6 +25,21 @@
             <button type="button" class="control text-slate-700" [disabled]="busy()"
                     (click)="startOver()">Nueva conversación</button>
           </div>
+          @if (quickAccess(); as shortcuts) {
+            @if (mode() === 'help' && shortcuts.acciones.length) {
+              <nav aria-label="Accesos rápidos" class="mt-2 flex flex-wrap gap-1 border-t border-slate-200 pt-2">
+                @for (action of shortcuts.acciones; track action.tipo + action.id) {
+                  <button type="button" class="action" [disabled]="busy()" (click)="choose(action)">
+                    {{ action.etiqueta }}
+                  </button>
+                }
+                @if (shortcuts.tiene_mas && !history().at(-1)?.help?.tiene_mas) {
+                  <button type="button" class="control text-sky-900 underline" [disabled]="busy()"
+                          (click)="more(0)">Más opciones</button>
+                }
+              </nav>
+            }
+          }
         </header>
         <div #viewport class="history bg-slate-50 p-3" (scroll)="rememberScroll()">
           <div role="log" aria-label="Conversación" class="messages">

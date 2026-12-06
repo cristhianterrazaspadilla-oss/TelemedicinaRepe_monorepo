@@ -75,6 +75,8 @@ def select_guides(payload: dict, schema: type[GuideSchema]) -> GuideSchema | Gui
             "Distingue descubrir (preguntas sobre capacidades), orientar (explicar), abrir (pedir acceso a la pantalla), "
             "aclarar (si hay varias guías pertinentes), reservar (quiere una nueva cita, no confirmar ni ver una existente) "
             "y fuera_de_alcance (peticiones sin guía, clínicas o ajenas al portal). Detecta paráfrasis. "
+            "Una pregunta por significado, propósito, funcionamiento o pasos pide orientación, no registros. "
+            "Si la función solicitada no está entre las guías permitidas, no la sustituyas por otra función. "
             "Usa consultar solo para una lectura de datos en el chat, nunca para modificar, pagar, cancelar, "
             "confirmar, programar ni explicar cómo se hace algo. "
             "Si pide datos de otra persona o clínica o una acción de escritura, no uses consultar. "

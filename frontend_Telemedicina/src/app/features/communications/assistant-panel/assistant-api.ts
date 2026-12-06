@@ -14,6 +14,7 @@ export interface Guide {
   id: string;
   titulo: string;
   proposito?: string;
+  diferencia?: string;
   consulta_disponible?: boolean;
   requisitos: string[];
   pasos: string[];
@@ -60,6 +61,7 @@ export interface HelpReply {
   tiene_mas: boolean;
   puede_reservar: boolean;
   contexto: string | null;
+  accesos_rapidos?: { acciones: HelpAction[]; tiene_mas: boolean } | null;
 }
 
 export interface Slot {

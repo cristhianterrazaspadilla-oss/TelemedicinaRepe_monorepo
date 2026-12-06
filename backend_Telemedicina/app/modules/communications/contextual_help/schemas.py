@@ -29,6 +29,7 @@ class Guide(BaseModel):
     funcion: str
     titulo: str
     proposito: str = ""
+    diferencia: str = ""
     consulta_disponible: bool = False
     requisitos: list[str]
     pasos: list[str]
@@ -83,6 +84,11 @@ class HelpAction(BaseModel):
     filtros: QueryFilters | None = None
 
 
+class QuickAccess(BaseModel):
+    acciones: list[HelpAction] = Field(max_length=3)
+    tiene_mas: bool = False
+
+
 class HelpResponse(BaseModel):
     _query: QueryContext | None = PrivateAttr(default=None)
     mensaje: str
@@ -94,6 +100,7 @@ class HelpResponse(BaseModel):
     tiene_mas: bool = False
     puede_reservar: bool = False
     contexto: str | None = None
+    accesos_rapidos: QuickAccess | None = None
 
 
 class GuideSelection(BaseModel):

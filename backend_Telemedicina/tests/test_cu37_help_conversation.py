@@ -21,8 +21,8 @@ READ = {"lab_results:read", "documents:read:lab_results"}
 @pytest.mark.parametrize(("role", "permissions", "eligible", "expected"), [
     ("paciente", set(), True, ["reservar_consulta", "mis_citas", "mis_documentos"]),
     ("paciente", set(), False, ["mis_citas", "mis_documentos", "especialistas"]),
-    ("medico", READ, False, ["agenda", "resultados_laboratorio", "documentos_panel"]),
-    ("admin", set(), False, ["reportes", "pacientes_panel", "documentos_panel"]),
+    ("medico", READ | {"documents:search"}, False, ["agenda", "resultados_laboratorio", "documentos_panel"]),
+    ("admin", {"documents:search"}, False, ["reportes", "pacientes_panel", "documentos_panel"]),
     ("recepcion", set(), False, ["consultas", "agenda", "pacientes_panel"]),
     ("global", set(), False, ["panel_global", "clinicas", "solicitudes"]),
 ])

@@ -25,6 +25,26 @@ The system SHALL distinguish panel welcome, social greeting, capability discover
 - **WHEN** an actor greets and asks a concrete question in the same turn
 - **THEN** the assistant answers the question using its normal rules
 
+### Requirement: Grounded guidance and quick access
+
+The system SHALL resolve the subject independently of access, distinguish guidance from a read and offer navigation only for authorized subjects.
+
+#### Scenario: Conceptual question about a readable feature
+- **WHEN** the actor asks what a catalogue feature means, how it works or what it is for
+- **THEN** the assistant answers with verified guidance and does not read personal records
+
+#### Scenario: The requested feature is restricted
+- **WHEN** an actor asks about a known feature they cannot access
+- **THEN** the assistant names the access restriction without substituting someone else's authorized feature
+
+#### Scenario: A comparison has partial access
+- **WHEN** the actor compares two documented features and one is restricted
+- **THEN** the assistant may compare public purposes but links only to authorized features
+
+#### Scenario: Opening quick access
+- **WHEN** an actor opens the panel
+- **THEN** authorized shortcuts appear outside the history without resetting the query or the booking
+
 ### Requirement: Bounded authorized reads
 
 The system SHALL offer bounded read operations for appointments, the doctor's daily agenda, permitted document metadata and waitlist. It SHALL validate authorization on every turn and keep results outside the model prompt.

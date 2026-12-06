@@ -42,6 +42,7 @@ export class AssistantPanel {
   private request?: Subscription;
   private generation = 0;
   private bookingClinic: number | null = null;
+  private lastPause: string | null = null;
   private helpContext: string | null = null;
   private readonly bookingAllowed = signal(false);
   protected readonly visible = computed(() => this.auth.isAuthenticated() && !!this.auth.currentUser());
@@ -52,6 +53,7 @@ export class AssistantPanel {
     return [this.auth.currentUser()?.id_usuario, this.tokens.decodeToken()?.jti, this.tenant.clinicaId(),
       this.tenant.selectedTenantId(), this.tenant.currentTenant()?.rol, this.tenant.isClinicaActiva()].join('|');
   });
+  protected readonly quickAccess = signal<HelpReply['accesos_rapidos']>(null);
   protected readonly open = signal(false);
   protected readonly busy = signal(false);
   protected readonly mode = signal<'help' | 'booking'>('help');
@@ -101,9 +103,12 @@ export class AssistantPanel {
 
   private pauseBooking(): void {
     this.mode.set('help');
-    if (this.booking() && !this.booking()?.resultado) {
-      this.add({ author: 'Asistente', text: 'La reserva sigue en preparación. Puedes volver con Retomar reserva.' });
-    }
+    const draft = this.booking();
+    if (!draft || draft.resultado) return;
+    const key = draft.id + ':' + draft.revision;
+    if (this.lastPause === key) return;
+    this.lastPause = key;
+    this.add({ author: 'Asistente', text: 'La reserva sigue en preparación. Puedes volver con Retomar reserva.' });
   }
 
   protected startBooking(): void {
@@ -246,6 +251,7 @@ export class AssistantPanel {
     this.run(response.pipe(switchMap((reply): Observable<HelpReply | Booking | null> => {
       if (!current()) return of(reply);
       this.helpContext = reply.contexto ?? null;
+      if (reply.accesos_rapidos) this.quickAccess.set(reply.accesos_rapidos);
       this.bookingAllowed.set(reply.puede_reservar);
       const text = turn.mensaje;
       if (reply.intencion !== 'reservar' || !text || !this.canBook()) return of(reply);
@@ -258,6 +264,10 @@ export class AssistantPanel {
       }));
     })), (value) => {
       if (value && 'intencion' in value) {
+        if (turn.pagina === 0 && this.history().some((item) =>
+          item.page === 0 && item.help?.intencion === 'descubrir' && item.text === value.mensaje &&
+          item.help.tiene_mas === value.tiene_mas &&
+          JSON.stringify(item.actions) === JSON.stringify(value.acciones))) return;
         this.add({ author: 'Asistente', text: value.mensaje, help: value, actions: value.acciones,
           page: turn.pagina ?? 0 });
       } else {
@@ -287,8 +297,12 @@ export class AssistantPanel {
 
   private showBooking(booking: Booking | null): void {
     if (booking) {
+      const previous = this.booking();
+      const sameRevision = previous?.id === booking.id && previous.revision === booking.revision;
       this.enterBooking(booking);
-      this.add({ author: 'Asistente', text: booking.mensaje });
+      if (!sameRevision || previous.mensaje !== booking.mensaje) {
+        this.add({ author: 'Asistente', text: booking.mensaje });
+      }
       return;
     }
     this.booking.set(null);
@@ -355,6 +369,8 @@ export class AssistantPanel {
     if (close && existing && clinic) this.api.close(existing.id, clinic).subscribe({ error: () => {} });
     this.bookingClinic = null;
     this.helpContext = null;
+    this.lastPause = null;
+    this.quickAccess.set(null);
     this.bookingAllowed.set(false);
     this.following = true;
     this.unreadReply.set(false);

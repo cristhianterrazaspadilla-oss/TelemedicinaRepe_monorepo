@@ -71,3 +71,10 @@ python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --lifespan off
 ```
 
 Desde `frontend_Telemedicina`, instala dependencias con `npm.cmd ci` si faltan. Inicia `npm.cmd start -- --host 127.0.0.1 --port 4217`.
+
+### Repetición acotada de interpretación y reserva
+
+- Ana, `anapaciente1@telemedicina.com` / `paciente123`. Abre Asistente y verifica los accesos arriba, separados de la bienvenida. Compara «¿Qué significa estar en lista de espera?» con «¿Tengo alguna solicitud en lista de espera?». La primera explica; la segunda consulta. Continúa con «¿Qué hago después?» para comprobar el tema activo.
+- Lucía, `luciarecepcion1@telemedicina.com` / `recepcion123`. «¿Cómo saco un informe estadístico de la clínica?» identifica Reportes e indica la restricción.
+- Pedro, `pedroadmin1@telemedicina.com` / `admin123`. «¿Qué diferencia hay entre fila virtual y lista de espera?» explica ambos propósitos y enlaza solo Lista de espera. Con Lucía, ambas acciones están habilitadas.
+- De nuevo como Ana, abre Reservar. Introduce **08/12/2026**, **Medicina familiar ficticia CU37**, **Tarde**, **Presencial**. Verifica **Consulta CU37** con Elisa o Diego a las **14:00** y **14:30**, de 30 min y **100 BOB**. Selecciona un turno para ver el resumen y detén ahí la demostración. Si la fecha ya pasó, usa un martes futuro y vuelve a comprobar la disponibilidad.

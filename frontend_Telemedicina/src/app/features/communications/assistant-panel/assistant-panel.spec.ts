@@ -18,7 +18,7 @@ const helpReply = (overrides: Partial<HelpReply> = {}): HelpReply => ({
   acciones: [], tiene_mas: false, puede_reservar: true, contexto: null, ...overrides,
 });
 
-async function openBookingPanel(openDraft = true) {
+async function openBookingPanel(openDraft = true, welcome: Partial<HelpReply> = {}) {
   await TestBed.configureTestingModule({
     imports: [AssistantPanel],
     providers: [
@@ -64,7 +64,7 @@ async function openBookingPanel(openDraft = true) {
   const initial = request('POST', '/ayuda');
   expect(initial.request.body.pagina).toBeUndefined();
   initial.flush(helpReply({ intencion: 'bienvenida', mensaje: '¿En qué te puedo ayudar?',
-    contexto: openDraft ? 'tema-previo' : null }));
+    contexto: openDraft ? 'tema-previo' : null, ...welcome }));
   fixture.detectChanges();
   if (openDraft) {
     click('Reservar');
@@ -82,6 +82,49 @@ async function openBookingPanel(openDraft = true) {
 }
 
 describe('Panel de ayuda y reservas', () => {
+  it('mantiene accesos rápidos en el encabezado y pagina con el contexto vigente', async () => {
+    const { fixture, http, root, button, request, send } = await openBookingPanel(false, {
+      contexto: 'agenda-firmada',
+      accesos_rapidos: { acciones: [{ tipo: 'orientar', id: 'mis_citas', etiqueta: 'Mis citas' }], tiene_mas: true },
+    });
+    const shortcuts = root.querySelector('header nav[aria-label="Accesos rápidos"]');
+    expect(shortcuts?.textContent).toContain('Mis citas');
+    expect(root.querySelector('[role="log"]')?.textContent).not.toContain('Mis citas');
+
+    await send('Hola');
+    const greeting = request('POST', '/ayuda');
+    expect(greeting.request.body.contexto).toBe('agenda-firmada');
+    greeting.flush(helpReply({ intencion: 'saludar', contexto: 'agenda-firmada' }));
+    fixture.detectChanges();
+    expect(root.querySelectorAll('header nav[aria-label="Accesos rápidos"]')).toHaveLength(1);
+    button('Más opciones')?.click();
+    const more = request('POST', '/ayuda');
+    expect(more.request.body).toMatchObject({ pagina: 1, contexto: 'agenda-firmada' });
+    more.flush(helpReply({ contexto: 'agenda-firmada' }));
+    http.expectNone((req) => req.url.includes('/reservas'));
+    http.verify();
+  });
+
+  it('evita repetir avisos al alternar Ayuda y Retomar con la misma revisión', async () => {
+    const { fixture, http, root, click, request, send, booking, openHelp } = await openBookingPanel();
+    const discovery = helpReply({ contexto: 'tema-previo', mensaje: 'Puedo orientar sobre tus funciones.' });
+    openHelp(discovery);
+    await send('Hola');
+    request('POST', '/ayuda').flush(helpReply({ contexto: 'tema-previo', intencion: 'saludar', mensaje: '¡Hola!' }));
+    fixture.detectChanges();
+    click('Retomar reserva');
+    request('GET', '/reservas/draft').flush(booking);
+    fixture.detectChanges();
+    openHelp(discovery);
+    const history = root.querySelector('[role="log"]')?.textContent ?? '';
+    expect(history.match(/La reserva sigue en preparación/g)).toHaveLength(1);
+    expect(history.match(/Indica tus preferencias/g)).toHaveLength(1);
+    expect(history.match(/Puedo orientar sobre tus funciones\./g)).toHaveLength(1);
+    expect(history).toContain('TúHola');
+    http.expectNone((req) => req.method === 'DELETE' || req.url.endsWith('/confirmar'));
+    http.verify();
+  });
+
   it('abre con una bienvenida y muestra el catálogo al pedir Ayuda', async () => {
     const { fixture, http, root, button, openHelp, request, send } = await openBookingPanel(false);
     expect(root.textContent).toContain('¿En qué te puedo ayudar?');

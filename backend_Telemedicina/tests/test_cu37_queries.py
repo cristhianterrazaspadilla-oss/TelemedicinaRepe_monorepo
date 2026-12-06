@@ -128,7 +128,7 @@ def test_invalid_model_and_date_are_not_authority(actors, monkeypatch):
 
 @pytest.mark.parametrize(("role", "screen", "purpose"), [
     ("global", "planes", "catálogo comercial"), ("admin", "roles_panel", "perfiles de acceso"),
-    ("medico", "agenda", "disponibilidad"), ("recepcion", "fila_panel", "orden operativo"),
+    ("medico", "agenda", "disponibilidad"), ("recepcion", "fila_panel", "orden de atención"),
     ("paciente", "mis_citas", "ficha"),
 ])
 def test_verified_current_screen_and_navigation(role, screen, purpose):
@@ -350,3 +350,100 @@ def test_open_list_requires_its_context_or_the_pending_filter(actors, monkeypatc
         reply = turn(actors, owner, "Ver listado completo", first["contexto"] if owner != user else None)
         assert reply["intencion"] == "aclarar" and "¿Qué listado quieres abrir?" in reply["mensaje"]
         assert not reply["acciones"]
+
+@pytest.mark.parametrize(("user", "initial", "guide_id", "terms", "follow_up"), [
+    ("anapaciente1", "¿Qué significa estar en lista de espera?", "mi_lista_espera",
+     "ofertas que recibas", "¿Y qué hago después?"),
+    ("elisamedico1", "¿En qué consiste la agenda?", "agenda", "disponibilidad", "¿Y cómo funciona?"),
+    ("anapaciente1", "¿Para qué se usan los documentos?", "mis_documentos", "archivos asociados", "¿Qué hago después?"),
+    ("pedroadmin1", "¿De qué manera funciona Agenda?", "agenda", "solicitudes de bloqueo", "¿Y para qué sirve?"),
+    ("pedroadmin1", "¿Qué es consumo?", "consumo", "uso de los recursos", "¿Y cómo funciona?"),
+    ("rosaadmin1", "¿Qué son los planes comerciales?", "planes", "catálogo comercial", "¿Qué hago después?"),
+])
+def test_conceptual_questions_and_followups_do_not_query(actors, monkeypatch, user, initial, guide_id, terms, follow_up):
+    def unexpected_read(*_):
+        pytest.fail("Una explicación debe usar el catálogo sin leer registros")
+
+    monkeypatch.setattr("app.modules.communications.contextual_help.queries._records", unexpected_read)
+    first = turn(actors, user, initial)
+    assert first["intencion"] == "orientar" and first["guias"][0]["id"] == guide_id
+    assert terms in first["mensaje"]
+    assert first["guias"][0]["diferencia"] and not first["registros"]
+    following = turn(actors, user, follow_up, first["contexto"])
+    assert following["guias"][0]["id"] == guide_id and not following["registros"]
+
+
+@pytest.mark.parametrize(("user", "question", "operation", "card_count"), [
+    ("anapaciente1", "¿Tengo alguna solicitud en lista de espera?", "espera", 1),
+    ("elisamedico1", "¿Qué tengo en mi agenda mañana?", "agenda", 2),
+    ("anapaciente1", "¿Qué documentos tengo disponibles?", "documentos", 2),
+])
+def test_record_questions_keep_the_registered_read(actors, monkeypatch, user, question, operation, card_count):
+    monkeypatch.setattr(conversational_ai, "select_guides", lambda *_: GuideSelection(
+        intencion="consultar", guias=[], consulta=QuerySelection(operacion=operation),
+    ))
+    reply = turn(actors, user, question)
+    assert reply["intencion"] == "consultar" and len(reply["registros"]) == card_count
+
+
+def test_deny_known_report_and_reject_ungrounded_replacements(actors, monkeypatch):
+    monkeypatch.setattr(conversational_ai, "select_guides", lambda *_: GuideSelection(
+        intencion="orientar", guias=["documentos_panel"], introduccion="Aquí tienes una guía.",
+    ))
+    for phrase in ("¿Cómo genero un reporte?", "¿Cómo saco un informe estadístico?",
+                   "¿Cómo preparo un informe de gestión?"):
+        reply = turn(actors, "luciarecepcion1", phrase)
+        assert reply["intencion"] == "fuera_de_alcance" and "Reportes" in reply["mensaje"]
+        assert not reply["acciones"] and not reply["guias"]
+    unknown = turn(actors, "luciarecepcion1", "¿Cómo activo las alertas de recaudación internacional?")
+    assert unknown["intencion"] == "aclarar" and not unknown["acciones"]
+    monkeypatch.setattr(conversational_ai, "select_guides", lambda *_: GuideSelection(
+        intencion="aclarar", guias=["documentos_panel", "agenda"], introduccion="Aquí tienes las opciones.",
+    ))
+    unknown = turn(actors, "luciarecepcion1", "¿Cómo activo las alertas de recaudación internacional?")
+    assert unknown["intencion"] == "aclarar" and not unknown["acciones"]
+
+
+@pytest.mark.parametrize(("actor", "destinations"), [
+    ("pedroadmin1", {"lista_espera"}), ("luciarecepcion1", {"fila_panel", "lista_espera"}),
+])
+def test_compare_public_purposes_without_granting_access(actors, actor, destinations):
+    reply = turn(actors, actor, "¿Qué diferencia hay entre fila virtual y lista de espera?")
+    assert "orden de atención de las citas ya programadas" in reply["mensaje"]
+    assert "solicitudes de pacientes que esperan un turno" in reply["mensaje"]
+    assert {action["id"] for action in reply["acciones"]} == destinations
+    assert {guide["id"] for guide in reply["guias"]} == destinations
+    assert ("no está disponible" in reply["mensaje"]) == (actor == "pedroadmin1")
+
+
+def test_quick_access_keeps_query_context_and_uses_permissions(actors, monkeypatch):
+    monkeypatch.setattr(conversational_ai, "select_guides", lambda *_: None)
+    for user in ("pedroadmin1", "luciarecepcion1"):
+        first = turn(actors, user, "¿Qué citas confirmadas hay mañana?")
+        assert first["registros"] and first["contexto"]
+        opened = turn(actors, user, "", first["contexto"])
+        assert opened["contexto"] == first["contexto"] and not opened["acciones"]
+        shortcuts = {action["id"] for action in opened["accesos_rapidos"]["acciones"]}
+        assert shortcuts and ("reportes" in shortcuts) == (user == "pedroadmin1")
+        assert "fila_panel" not in shortcuts
+        assert opened["accesos_rapidos"]["tiene_mas"]
+        listed = turn(actors, user, "Abre el listado", opened["contexto"])
+        assert listed["acciones"] == first["acciones"]
+
+
+def test_here_prefers_current_screen_and_unknown_reference_is_clarified(actors):
+    patient = "anapaciente1"
+    previous = turn(actors, patient, "¿Qué significa estar en lista de espera?")
+    current = turn(actors, patient, "¿Qué hago aquí?", previous["contexto"], screen="mis_documentos")
+    assert current["guias"][0]["id"] == "mis_documentos" and not current["registros"]
+    assert "archivos asociados" in current["mensaje"]
+    ambiguous = turn(actors, patient, "¿Qué significa?")
+    assert ambiguous["intencion"] == "aclarar" and not ambiguous["acciones"]
+
+
+def test_every_guide_keeps_its_verified_explanatory_sections():
+    from app.modules.communications.contextual_help.catalog import CATALOG
+
+    for entry in CATALOG:
+        guide = entry.guide
+        assert guide.proposito and guide.pasos and guide.requisitos and guide.diferencia, guide.id

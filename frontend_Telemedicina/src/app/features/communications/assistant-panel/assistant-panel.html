@@ -1,42 +1,61 @@
 @if (visible()) {
   <div class="assistant text-slate-900">
     @if (!open()) {
-      <button class="rounded-full bg-sky-800 px-4 py-3 font-semibold text-white shadow-lg"
-              type="button" (click)="toggle()">Asistente</button>
+      <button #launcher class="rounded-full bg-sky-800 px-4 py-3 font-semibold text-white shadow-lg"
+              type="button" (click)="toggle()" aria-expanded="false">Asistente</button>
     } @else {
-      <section class="panel rounded-2xl border border-slate-200 bg-white shadow-2xl" aria-labelledby="assistant-title">
-        <header class="border-b border-slate-200 p-3">
+      <section class="panel rounded-2xl border border-slate-200 bg-white shadow-2xl" aria-labelledby="assistant-title"
+               (keydown.escape)="$event.stopPropagation(); toggle()">
+        <header class="border-b border-slate-200 px-3 py-2">
           <div class="flex items-center justify-between gap-2">
             <h2 id="assistant-title" class="font-bold">Asistente</h2>
-            <button type="button" class="rounded px-2 py-1 text-sm text-slate-700 hover:bg-slate-100"
-                    (click)="toggle()">Cerrar</button>
+            <button type="button" class="control text-slate-700" (click)="toggle()" aria-label="Cerrar asistente">
+              Cerrar
+            </button>
           </div>
-          <div class="mt-2 flex flex-wrap gap-2 text-sm">
-            <button type="button" class="rounded px-2 py-1 font-semibold text-sky-900 hover:bg-sky-50"
-                    [attr.aria-pressed]="mode() === 'help'" (click)="showHelp()">Ayuda</button>
+          <div class="flex flex-wrap items-center gap-x-2 text-sm">
+            <button type="button" class="control text-sky-900" [attr.aria-pressed]="mode() === 'help'"
+                    [disabled]="busy()" (click)="showHelp()">Ayuda</button>
             @if (canBook()) {
-              <button type="button" class="rounded px-2 py-1 font-semibold text-sky-900 hover:bg-sky-50 disabled:opacity-60"
+              <button type="button" class="control text-sky-900"
                       [attr.aria-pressed]="mode() === 'booking'" [disabled]="busy()"
-                      (click)="startBooking()">Reservar</button>
+                      (click)="startBooking()">{{ booking() && !booking()?.resultado && mode() === 'help'
+                        ? 'Retomar reserva' : booking()?.resultado && mode() === 'help' ? 'Ver recibo' : 'Reservar' }}</button>
             }
-            <button type="button" class="rounded px-2 py-1 text-slate-700 hover:bg-slate-100"
+            <button type="button" class="control text-slate-700" [disabled]="busy()"
                     (click)="startOver()">Nueva conversación</button>
           </div>
         </header>
         <div #viewport class="history bg-slate-50 p-3" (scroll)="rememberScroll()">
-          <div role="log" aria-label="Conversación" class="space-y-2">
-            @for (item of history(); track item) {
-              <article #renderedMessage tabindex="-1" class="rounded-lg border border-slate-200 bg-white p-2 text-sm">
-                <p class="font-semibold">{{ item.author }}</p>
+          <div role="log" aria-label="Conversación" class="messages">
+            @for (item of history(); track item; let latest = $last) {
+              <article #renderedMessage tabindex="-1" class="bubble rounded-xl p-3 text-sm"
+                       [class.from-user]="item.author === 'Tú'">
+                <p class="speaker">{{ item.author }}</p>
                 <p class="break-words">{{ item.text }}</p>
-                @if (item.guides?.length) {
-                  <app-help-guides [guides]="item.guides ?? []" (navigate)="navigate($event)" />
+                @if (item.help; as reply) {
+                  @if (reply.intencion === 'orientar' && reply.guias.length) {
+                    <app-help-guides [guides]="reply.guias" />
+                  }
+                  @if (reply.acciones.length) {
+                    <div class="actions">
+                      @for (action of reply.acciones; track action.tipo + action.id) {
+                        <button type="button" class="action" [disabled]="busy()" (click)="choose(action)">
+                          {{ action.etiqueta }}
+                        </button>
+                      }
+                    </div>
+                  }
+                  @if (latest && reply.tiene_mas && mode() === 'help') {
+                    <button type="button" class="control mt-1 text-sky-900 underline" [disabled]="busy()"
+                            (click)="more(item.page ?? 0)">Más opciones</button>
+                  }
                 }
               </article>
             }
           </div>
-          @if (booking(); as current) {
-            <div class="mt-2">
+          @if (mode() === 'booking' && booking(); as current) {
+            <div class="mt-2" aria-label="Opciones de reserva">
               <app-booking-options [booking]="current" [busy]="busy()" (search)="search($event)"
                                    (selectSlot)="propose($event)" (confirm)="confirm($event)" (navigate)="navigate($event)" />
             </div>
@@ -46,23 +65,23 @@
           <div class="border-t border-slate-200 bg-white px-3 py-2 text-sm">
             @if (busy()) { <p role="status" class="font-semibold">Procesando…</p> }
             @if (unreadReply()) {
-              <button type="button" class="font-semibold text-sky-800 underline"
+              <button type="button" class="control text-sky-900 underline"
                       (click)="showLatestReply(true)">Ver respuesta nueva</button>
             }
             @if (notice()) { <p role="alert" class="text-red-800">{{ notice() }}</p> }
             @if (refreshAvailable()) {
-              <button type="button" class="font-semibold text-sky-800 underline"
+              <button type="button" class="control text-sky-900 underline"
                       [disabled]="busy()" (click)="refresh()">Actualizar disponibilidad</button>
             }
           </div>
         }
-        @if (!booking()?.resultado) {
-          <form class="flex gap-2 border-t border-slate-200 p-3" (ngSubmit)="send()">
-            <input name="message" aria-label="Mensaje" placeholder="Escribe tu mensaje" maxlength="500"
+        @if (mode() === 'help' || !booking()?.resultado) {
+          <form class="composer flex gap-2 border-t border-slate-200 p-3" (ngSubmit)="send()">
+            <input #composer name="message" aria-label="Mensaje" placeholder="Escribe tu mensaje" maxlength="500"
                    class="min-w-0 flex-1 rounded-lg border border-slate-400 px-2 py-2"
                    autocomplete="off" [(ngModel)]="message" />
             <button class="rounded-lg bg-sky-800 px-3 py-2 font-semibold text-white disabled:opacity-60"
-                    type="submit" [disabled]="busy() || !message.trim() || (mode() === 'booking' && !booking())">Enviar</button>
+                    type="submit" [disabled]="busy() || !message.trim()">Enviar</button>
           </form>
         }
       </section>

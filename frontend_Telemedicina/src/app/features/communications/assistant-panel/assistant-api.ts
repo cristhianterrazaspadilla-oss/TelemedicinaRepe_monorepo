@@ -20,6 +20,30 @@ export interface Guide {
   version: string;
 }
 
+export interface HelpTurn {
+  mensaje?: string;
+  tema?: string;
+  pagina?: number;
+  contexto?: string | null;
+}
+
+export interface HelpAction {
+  tipo: 'orientar' | 'abrir' | 'reservar';
+  id: string;
+  etiqueta: string;
+}
+
+export interface HelpReply {
+  mensaje: string;
+  guias: Guide[];
+  fuente: 'estatica' | 'gemini';
+  intencion: 'descubrir' | 'orientar' | 'abrir' | 'aclarar' | 'reservar' | 'fuera_de_alcance';
+  acciones: HelpAction[];
+  tiene_mas: boolean;
+  puede_reservar: boolean;
+  contexto: string | null;
+}
+
 export interface Slot {
   id: string;
   fecha: string;
@@ -56,8 +80,8 @@ export class AssistantApi {
   private readonly http = inject(HttpClient);
   private get base() { return environment.apiUrl + '/api/v1/asistente'; }
 
-  help(pantalla: string, mensaje: string) {
-    return this.http.post<{ mensaje: string; guias: Guide[] }>(this.base + '/ayuda', { pantalla, mensaje });
+  help(pantalla: string, turn: HelpTurn) {
+    return this.http.post<HelpReply>(this.base + '/ayuda', { pantalla, ...turn });
   }
 
   start() {

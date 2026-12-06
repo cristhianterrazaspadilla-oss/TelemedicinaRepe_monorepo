@@ -66,8 +66,8 @@
   <p class="font-semibold text-slate-900">{{ slot.hora_inicio }}–{{ slot.hora_fin }} · {{ slot.medico }}</p>
   <p class="text-sm text-slate-700">{{ (slot.fecha + 'T00:00:00Z') | date:'dd/MM/yyyy':'UTC' }} · {{ slot.zona }}</p>
   <dl class="mt-2 space-y-1 text-sm">
-    @if (slot.especialidad) { <div><dt class="inline font-medium">Especialidad</dt> <dd class="inline">{{ slot.especialidad }}</dd></div> }
-    <div><dt class="inline font-medium">Servicio</dt> <dd class="inline break-words">{{ slot.servicio }}</dd></div>
+    @if (slot.especialidad) { <div><dt class="inline font-medium">Especialidad</dt> <dd class="ms-2 inline">{{ slot.especialidad }}</dd></div> }
+    <div><dt class="inline font-medium">Servicio</dt> <dd class="ms-2 inline break-words">{{ slot.servicio }}</dd></div>
     <div><dt class="sr-only">Modalidad, duración y precio</dt>
       <dd>{{ slot.modalidad === 'PRESENCIAL' ? 'Presencial' : 'Teleconsulta' }} ·
           {{ slot.duracion_minutos }} min · {{ slot.precio }} {{ slot.moneda }}</dd>

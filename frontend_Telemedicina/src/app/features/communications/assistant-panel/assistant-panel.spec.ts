@@ -8,18 +8,26 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { AuthService } from '../../../core/services/auth.service';
 import { TenantService } from '../../../core/services/tenant.service';
-import { AssistantApi, Booking, Guide, Slot } from './assistant-api';
+import { TokenService } from '../../../core/services/token.service';
+import { AssistantApi, Booking, HelpReply, Slot } from './assistant-api';
 import { AssistantPanel } from './assistant-panel';
 import { assistantDestination, assistantScreen } from './help-guides';
+
+const helpReply = (overrides: Partial<HelpReply> = {}): HelpReply => ({
+  mensaje: 'Ayuda', guias: [], fuente: 'estatica', intencion: 'descubrir',
+  acciones: [], tiene_mas: false, puede_reservar: true, contexto: null, ...overrides,
+});
 
 describe('Panel de ayuda y reservas', () => {
   it('descarta una respuesta tardía cuando cambia la clínica', async () => {
     const selectedTenantId = signal<number | null>(2);
+    const jti = signal('primera-sesion');
     const authenticated = signal(true);
-    const delayed = new Subject<{ mensaje: string; guias: Guide[] }>();
+    const delayed = new Subject<HelpReply>();
     const help = vi.fn()
       .mockReturnValueOnce(delayed)
-      .mockReturnValueOnce(of({ mensaje: 'Ayuda actual', guias: [] }));
+      .mockReturnValueOnce(of(helpReply({ mensaje: 'Ayuda actual', contexto: 'actual' })))
+      .mockReturnValueOnce(of(helpReply({ mensaje: 'Otra sesión' })));
     await TestBed.configureTestingModule({
       imports: [AssistantPanel],
       providers: [
@@ -32,6 +40,7 @@ describe('Panel de ayuda y reservas', () => {
           isClinicaActiva: () => true,
         } },
         { provide: AssistantApi, useValue: { help } },
+        { provide: TokenService, useValue: { decodeToken: () => ({ jti: jti() }) } },
       ],
     }).compileComponents();
     const fixture = TestBed.createComponent(AssistantPanel);
@@ -41,12 +50,18 @@ describe('Panel de ayuda y reservas', () => {
     fixture.detectChanges();
     expect(root.textContent).toContain('Procesando');
     selectedTenantId.set(3);
-    delayed.next({ mensaje: 'Respuesta de la clínica anterior', guias: [] });
+    delayed.next(helpReply({ mensaje: 'Respuesta de la clínica anterior', contexto: 'anterior' }));
     fixture.detectChanges();
     root.querySelector('button')?.click();
     fixture.detectChanges();
     expect(root.textContent).toContain('Ayuda actual');
     expect(root.textContent).not.toContain('Respuesta de la clínica anterior');
+    jti.set('otra-sesion');
+    fixture.detectChanges();
+    root.querySelector('button')?.click();
+    fixture.detectChanges();
+    expect(help).toHaveBeenLastCalledWith('inicio', { contexto: null });
+    expect(root.textContent).not.toContain('Ayuda actual');
     authenticated.set(false);
     fixture.detectChanges();
     expect(root.querySelector('button')).toBeNull();
@@ -85,7 +100,7 @@ describe('Panel de ayuda y reservas', () => {
     };
     fixture.detectChanges();
     button('Asistente')?.click();
-    http.expectOne((request) => request.url.endsWith('/asistente/ayuda')).flush({ mensaje: 'Ayuda', guias: [] });
+    http.expectOne((request) => request.url.endsWith('/asistente/ayuda')).flush(helpReply());
     fixture.detectChanges();
     await fixture.whenStable();
     const message = root.querySelector<HTMLInputElement>('input[name=message]')!;
@@ -96,6 +111,9 @@ describe('Panel de ayuda y reservas', () => {
     fixture.detectChanges();
     expect(button('Enviar')?.disabled).toBe(false);
     button('Enviar')!.click();
+    const intent = http.expectOne((request) => request.url.endsWith('/asistente/ayuda'));
+    expect(intent.request.body.mensaje).toBe(phrase);
+    intent.flush(helpReply({ intencion: 'reservar' }));
     http.expectOne((request) => request.url.endsWith('/asistente/reservas')).flush(booking);
     const turn = http.expectOne((request) => request.url.endsWith('/spanish-date/mensaje'));
     expect(turn.request.body).toEqual({ revision: 0, mensaje: phrase });
@@ -161,21 +179,46 @@ describe('Panel de ayuda y reservas', () => {
     fixture.detectChanges();
 
     button('Asistente')?.click();
-    http.expectOne((request) => request.url.endsWith('/asistente/ayuda')).flush({ mensaje: 'Ayuda', guias: [] });
+    http.expectOne((request) => request.url.endsWith('/asistente/ayuda')).flush(helpReply({
+      acciones: [{ tipo: 'reservar', id: 'reservar_consulta', etiqueta: 'Reservar consulta' }],
+    }));
     fixture.detectChanges();
-    button('Reservar')?.click();
+    button('Reservar consulta')?.click();
     http.expectOne((request) => request.url.endsWith('/asistente/reservas')).flush(booking);
     fixture.detectChanges();
     button('Elegir horario')?.click();
     const prepare = http.expectOne((request) => request.url.endsWith('/conversation/propuesta'));
     expect(prepare.request.body).toEqual({ revision: 1, opcion_id: slot.id });
-    prepare.flush({
+    const proposal: Booking = {
       ...booking, estado: 'PROPUESTA', revision: 2,
       propuesta: { id: 'visible-proposal', vence: '2027-01-12T12:00:00Z', turno: slot },
-    });
+    };
+    prepare.flush(proposal);
     fixture.detectChanges();
-
+    button('Ayuda')?.click();
+    fixture.detectChanges();
+    expect(button('Confirmar reserva')).toBeUndefined();
+    expect(root.textContent).toContain('La reserva sigue en preparación');
+    button('Retomar reserva')?.click();
+    const resume = http.expectOne((request) => request.url.endsWith('/reservas/conversation'));
+    expect(resume.request.method).toBe('GET');
+    resume.flush(proposal);
+    fixture.detectChanges();
+    http.expectNone((request) => request.method === 'DELETE');
     expect(root.textContent).toContain('120.00 BOB');
+
+    await fixture.whenStable();
+    const message = root.querySelector<HTMLInputElement>('input[name=message]')!;
+    message.value = 'Confirma la reserva';
+    message.dispatchEvent(new Event('input', { bubbles: true }));
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(button('Enviar')?.disabled).toBe(false);
+    message.form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    const text = http.expectOne((request) => request.url.endsWith('/conversation/mensaje'));
+    expect(text.request.body.mensaje).toBe('Confirma la reserva');
+    text.flush(proposal);
+    fixture.detectChanges();
     http.expectNone((request) => request.url.endsWith('/confirmar'));
     button('Confirmar reserva')?.click();
     const confirm = http.expectOne((request) => request.url.endsWith('/conversation/confirmar'));

@@ -10,6 +10,7 @@
   flex-direction: column;
   width: min(27rem, calc(100vw - 2rem));
   height: min(41rem, calc(100dvh - 2rem));
+  overflow: hidden;
 }
 
 .history {
@@ -20,12 +21,81 @@
   overscroll-behavior: contain;
 }
 
+.messages {
+  display: flex;
+  flex-direction: column;
+  gap: .65rem;
+}
+
+.bubble {
+  align-self: start;
+  max-width: 94%;
+  border: 1px solid #dbe5ee;
+  background: #fff;
+}
+
+.bubble.from-user {
+  align-self: end;
+  max-width: 86%;
+  border-color: #c7e2ef;
+  background: #eaf5fa;
+}
+
+.speaker {
+  margin-bottom: .15rem;
+  font-size: .75rem;
+  font-weight: 700;
+  color: #22465d;
+}
+
+.control,
+.action {
+  min-height: 2.75rem;
+  border-radius: .5rem;
+  padding: .25rem .5rem;
+  font-weight: 600;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .35rem;
+  margin-top: .5rem;
+}
+
+.action {
+  max-width: 100%;
+  border: 1px solid #a7c9dc;
+  background: #f6fbff;
+  color: #124665;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.control:hover:not(:disabled),
+.action:hover:not(:disabled),
+.control[aria-pressed='true'] {
+  background: #e5f2f9;
+}
+
+.control:disabled,
+.action:disabled {
+  opacity: .65;
+}
+
+.assistant :is(button, input, summary, article):focus-visible {
+  outline: 2px solid #03638d;
+  outline-offset: 2px;
+}
+
 @media (max-width: 480px) {
   .assistant {
     inset-inline-end: max(.5rem, env(safe-area-inset-right));
+    inset-block-end: max(.5rem, env(safe-area-inset-bottom));
   }
 
   .panel {
     width: calc(100vw - 1rem);
+    height: min(41rem, calc(100dvh - 1rem));
   }
 }

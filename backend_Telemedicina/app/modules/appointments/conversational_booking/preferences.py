@@ -1,58 +1,128 @@
-import re
+from dataclasses import dataclass
 from datetime import date, timedelta
+import re
 
 from app.core.conversational_ai import booking_arguments, contains_phrase, normalized
 
-from .schemas import Preferences
+from .schemas import Interpretation, Preferences
+
+MONTHS = {name: number for number, name in enumerate((
+    "enero", "febrero", "marzo", "abril", "mayo", "junio", "julio",
+    "agosto", "septiembre", "octubre", "noviembre", "diciembre",
+), start=1)}
+WRITTEN_DATE = re.compile(
+    r"\b(\d{1,2})\s+de\s+(" + "|".join(MONTHS) + r"|setiembre)(?:\s+de(?:l)?\s+(\d{4}))?\b"
+)
+ISO_DATE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
+NUMERIC_DATE = re.compile(r"\b\d{1,2}/\d{1,2}(?:/\d{2,4})?\b")
+BAND_MORNING = r"\b(?:(?:por|en)\s+la|(?:franja|turno)(?:\s+de)?(?:\s+la)?|la)\s+manana\b"
+INDEPENDENT_FIELDS = r"especialidad|franja(?: horaria)?|modalidad"
+NO_PREFERENCE = re.compile(
+    r"\b(?:cualquier(?:a)?(?:\s+de)?|sin preferencias?(?:\s+(?:de|por))?|"
+    r"no tengo preferencias?(?:\s+(?:de|por))?)\s+(?:" + INDEPENDENT_FIELDS + r")"
+    r"(?:(?:,\s*(?:y\s+)?|\s+y\s+)(?:" + INDEPENDENT_FIELDS + r"))*\b"
+)
+POSTPOSED = re.compile(r"\b(" + INDEPENDENT_FIELDS + r")\s+(?:cualquiera|indiferente|sin preferencias?)\b")
+CHANGE_FIELD = {
+    "fecha": ("otra fecha", "cambia la fecha", "cambiar la fecha"),
+    "especialidad": ("otra especialidad",),
+    "franja": ("otra franja", "otro horario"),
+    "modalidad": ("otra modalidad",),
+}
+FIELD_ORDER = ("especialidad", "fecha", "franja", "modalidad")
+CLAUSE = re.compile(r"[,;.!]|\bpero\b")
+NEGATION = re.compile(r"\b(?:no|sin|excepto|antes|despues)\b")
 
 
-def parse_message(
-    message: str, catalog: dict[str, int], today: date,
-) -> tuple[Preferences, str, bool]:
-    text = normalized(message)
-    choices = {}
-    specialties = [name for name in catalog if contains_phrase(text, name)]
-    if contains_phrase(text, "cualquier especialidad"):
-        specialties.append("CUALQUIERA")
-    if specialties:
-        choices["especialidad"] = specialties
+@dataclass(frozen=True)
+class ParsedMessage:
+    preferences: Preferences
+    interpretation: Interpretation | None = None
+    clarify: tuple[str, ...] = ()
 
-    dates = set()
-    for match in re.findall(r"\b\d{4}-\d{2}-\d{2}\b", text):
+
+def _dates(text: str, today: date) -> tuple[set[str], bool]:
+    recognized: set[str] = set()
+    invalid = bool(NUMERIC_DATE.search(text))
+    for match in ISO_DATE.findall(text):
         try:
-            dates.add(date.fromisoformat(match).isoformat())
+            recognized.add(date.fromisoformat(match).isoformat())
         except ValueError:
-            return Preferences(), "estatica", True
-    relative_text = re.sub(r"\b(?:la|por la|en la) manana\b", "", text)
-    for phrase, days in (("pasado manana", 2), ("manana", 1), ("hoy", 0)):
-        if contains_phrase(relative_text, phrase):
-            dates.add((today + timedelta(days=days)).isoformat())
-            relative_text = relative_text.replace(phrase, "")
-    if dates:
-        choices["fecha"] = sorted(dates)
+            invalid = True
+    for day, month, year in WRITTEN_DATE.findall(text):
+        try:
+            if not year:
+                raise ValueError
+            recognized.add(date(int(year), MONTHS[month.replace("setiembre", "septiembre")], int(day)).isoformat())
+        except ValueError:
+            invalid = True
+    relative = re.sub(BAND_MORNING, "", text)
+    for pattern, offset in ((r"\bpasado manana\b", 2), (r"\bmanana\b", 1), (r"\bhoy\b", 0)):
+        if re.search(pattern, relative):
+            recognized.add((today + timedelta(days=offset)).isoformat())
+            relative = re.sub(pattern, "", relative)
+    return recognized, invalid
 
-    for field, terms in (
-        ("franja", {"MANANA": ("por la manana", "en la manana", "franja manana"),
-                    "TARDE": ("tarde",), "CUALQUIERA": ("cualquier franja", "cualquier hora")}),
-        ("modalidad", {"PRESENCIAL": ("presencial",), "TELECONSULTA": ("virtual", "teleconsulta", "telemedicina"),
-                       "CUALQUIERA": ("cualquier modalidad",)}),
+
+def _choices(text: str, catalog: dict[str, int], today: date) -> tuple[dict[str, set[str]], bool]:
+    dates, invalid_date = _dates(text, today)
+    values = {
+        "especialidad": {name for name in catalog if contains_phrase(text, name)},
+        "fecha": dates,
+        "franja": {"MANANA"} if re.search(BAND_MORNING, text) else set(),
+        "modalidad": set(),
+    }
+    for field, value, terms in (
+        ("franja", "TARDE", ("tarde",)),
+        ("franja", "CUALQUIERA", ("cualquier hora",)),
+        ("modalidad", "PRESENCIAL", ("presencial",)),
+        ("modalidad", "TELECONSULTA", ("virtual", "teleconsulta", "telemedicina")),
     ):
-        values = [value for value, phrases in terms.items() if any(contains_phrase(text, p) for p in phrases)]
-        if values:
-            choices[field] = values
+        if any(contains_phrase(text, term) for term in terms):
+            values[field].add(value)
+    return values, invalid_date
 
-    # Las alternativas múltiples y las negaciones requieren una selección explícita.
-    ambiguous = re.search(r"\b(no|sin|excepto|antes|despues)\b|\b\d{1,2}/\d{1,2}(?:/\d{2,4})?\b", text)
-    wants_change = any(contains_phrase(text, phrase) for phrase in (
-        "cambiar", "cambia", "modificar", "otra fecha", "otro horario", "otra especialidad",
-        "otra modalidad", "otra franja",
-    ))
-    if ambiguous or (wants_change and not choices) or any(len(values) > 1 for values in choices.values()):
-        return Preferences(), "estatica", True
-    if not choices:
-        return Preferences(), "estatica", False
-    recognized = {field: values[0] for field, values in choices.items()}
-    generated = booking_arguments(choices)
-    if generated == recognized:
-        return Preferences.model_validate(generated), "gemini", False
-    return Preferences.model_validate(recognized), "estatica", False
+
+def parse_message(message: str, catalog: dict[str, int], today: date) -> ParsedMessage:
+    text = normalized(message)
+    choices: dict[str, set[str]] = {field: set() for field in FIELD_ORDER}
+    unresolved: set[str] = set()
+    for pattern in (NO_PREFERENCE, POSTPOSED):
+        for match in pattern.finditer(text):
+            fields = {field for field in ("especialidad", "franja", "modalidad")
+                      if contains_phrase(match.group(), field)}
+            if NEGATION.search(CLAUSE.split(text[:match.start()])[-1]):
+                unresolved.update(fields)
+            else:
+                for field in fields:
+                    choices[field].add("CUALQUIERA")
+        text = pattern.sub("", text)
+
+    if re.fullmatch(r"[\s¿¡]*(?:sin preferencias?|no tengo preferencias?)[\s.!?]*", text):
+        for field in ("especialidad", "franja", "modalidad"):
+            choices[field].add("CUALQUIERA")
+        text = ""
+
+    for clause in CLAUSE.split(text):
+        found, invalid = _choices(clause, catalog, today)
+        if invalid:
+            unresolved.add("fecha")
+        if NEGATION.search(clause):
+            unresolved.update(field for field, values in found.items() if values)
+            if not invalid and not any(found.values()):
+                unresolved.add("general")
+            continue
+        for field, values in found.items():
+            choices[field].update(values)
+
+    for field, values in choices.items():
+        if len(values) > 1 or (not values and any(contains_phrase(text, term) for term in CHANGE_FIELD.get(field, ()))):
+            unresolved.add(field)
+    stable = {field: next(iter(values)) for field, values in choices.items() if values and field not in unresolved}
+    prefs = Preferences.model_validate(stable)
+    if unresolved:
+        return ParsedMessage(prefs, "aclaracion", tuple(field for field in (*FIELD_ORDER, "general") if field in unresolved))
+    if not stable:
+        return ParsedMessage(prefs)
+    generated = booking_arguments({field: [value] for field, value in stable.items()})
+    return ParsedMessage(prefs, "validada" if generated == stable else "respaldo")

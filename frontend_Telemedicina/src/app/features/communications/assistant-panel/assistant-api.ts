@@ -48,6 +48,7 @@ export interface Booking {
   propuesta: Proposal | null;
   resultado: Receipt | null;
   mensaje: string;
+  interpretacion?: 'validada' | 'respaldo' | 'aclaracion' | null;
 }
 
 @Injectable({ providedIn: 'root' })

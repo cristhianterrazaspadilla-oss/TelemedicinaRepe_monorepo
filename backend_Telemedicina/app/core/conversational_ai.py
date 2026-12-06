@@ -65,7 +65,7 @@ def booking_arguments(choices: dict[str, list[str]]) -> dict | None:
         parameters_json_schema={
             "type": "object", "properties": {
                 field: {"type": "string", "enum": values} for field, values in choices.items()
-            }, "additionalProperties": False,
+            }, "required": list(choices), "additionalProperties": False,
         },
     )
     response = _generate(settings.AI_BOOKING_MODEL, choices, types.GenerateContentConfig(

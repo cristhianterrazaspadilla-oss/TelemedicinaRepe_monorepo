@@ -17,7 +17,7 @@ from .availability import available_slots, service_mode, specialties
 from .dependencies import BookingActor
 from .models import BookingConversation
 from .preferences import parse_message
-from .schemas import BookingResponse, Preferences, Receipt
+from .schemas import BookingResponse, Interpretation, Preferences, Receipt
 
 CONVERSATION_TTL = timedelta(minutes=30)
 PROPOSAL_TTL = timedelta(minutes=5)
@@ -64,7 +64,10 @@ def _editable(db: Session, actor: BookingActor, conversation_id: UUID, revision:
     return row
 
 
-def _view(row: BookingConversation, catalog: dict, message: str, source: str = "agenda") -> BookingResponse:
+def _view(
+    row: BookingConversation, catalog: dict, message: str, source: str = "agenda",
+    interpretation: Interpretation | None = None,
+) -> BookingResponse:
     proposal = row.propuesta
     if proposal and datetime.fromisoformat(proposal["vence"]) <= now_utc():
         proposal = None
@@ -78,6 +81,7 @@ def _view(row: BookingConversation, catalog: dict, message: str, source: str = "
     return BookingResponse(
         id=row.id, revision=row.revision, estado=state, preferencias=row.preferencias, especialidades=list(catalog),
         opciones=row.opciones, propuesta=proposal, resultado=row.resultado, mensaje=message, fuente=source,
+        interpretacion=interpretation,
     )
 
 
@@ -120,7 +124,7 @@ def close_conversation(db: Session, actor: BookingActor, conversation_id: UUID) 
 
 def _refresh(
     db: Session, row: BookingConversation, preferences: Preferences, catalog: dict[str, int],
-    *, source: str, ambiguous: bool = False,
+    *, source: str, interpretation: Interpretation | None = None, clarify: tuple[str, ...] = (),
 ) -> BookingResponse:
     now = local_now()
     if preferences.especialidad and preferences.especialidad != "CUALQUIERA":
@@ -136,17 +140,24 @@ def _refresh(
     row.opciones = []
     row.vigente_hasta = now_utc() + CONVERSATION_TTL
     missing = [label for field, label in PREFERENCE_LABELS.items() if not getattr(preferences, field)]
-    if ambiguous:
-        message = "Indica una opción por preferencia o usa los campos de búsqueda."
-    elif invalid_date:
+    if invalid_date:
         message = f"Elige una fecha entre {now.date().isoformat()} y {(now.date() + timedelta(days=90)).isoformat()}."
+    elif clarify:
+        fields = [PREFERENCE_LABELS[field] for field in clarify if field in PREFERENCE_LABELS]
+        message = (f"Aclara estos datos: {', '.join(fields)}." if fields
+                   else "No pude resolver ese cambio. Revisa los datos en Elegir preferencias.")
+        if "fecha" in clarify:
+            message += " Escribe el día, mes y año o usa el selector de fecha."
     elif missing:
         message = f"Para buscar turnos, indica {', '.join(missing)}."
     else:
         row.opciones = available_slots(db, row.id_clinica, preferences, catalog, now)
         message = ("Elige un servicio y un horario para revisar el resumen."
                    if row.opciones else "No hay turnos para esas preferencias. Puedes cambiar la fecha, franja o modalidad.")
-    response = _view(row, catalog, message, source)
+    if interpretation == "respaldo":
+        message = ("El asistente de IA no pudo interpretar el mensaje. Conservé los datos que pude reconocer; "
+                   "puedes revisarlos en Elegir preferencias. " + message)
+    response = _view(row, catalog, message, source, interpretation)
     db.commit()
     return response
 
@@ -160,15 +171,18 @@ def message(
         return _view(row, catalog, "La cita ya está registrada.")
     # La llamada externa no mantiene una transacción abierta ni un bloqueo de conversación.
     db.rollback()
-    parsed, source, ambiguous = parse_message(text, catalog, local_now().date())
+    parsed = parse_message(text, catalog, local_now().date())
     row = _editable(db, actor, conversation_id, revision)
-    values = parsed.model_dump(exclude_none=True)
-    if not values and not ambiguous:
+    values = parsed.preferences.model_dump(exclude_none=True)
+    if not values and not parsed.clarify:
         prompt = ("Revisa el resumen y pulsa Confirmar reserva para registrar la cita."
-                  if row.propuesta else "Indica una fecha, especialidad, franja o modalidad para buscar.")
-        return _view(row, catalog, prompt, source)
-    preferences = Preferences.model_validate({**row.preferencias, **values})
-    return _refresh(db, row, preferences, catalog, source=source, ambiguous=ambiguous)
+                  if row.propuesta else "No pude interpretar el mensaje. Revisa o completa los datos en Elegir preferencias.")
+        return _view(row, catalog, prompt, "estatica", "aclaracion")
+    retained = {field: value for field, value in row.preferencias.items() if field not in parsed.clarify}
+    preferences = Preferences.model_validate({**retained, **values})
+    source = "gemini" if parsed.interpretation == "validada" else "estatica"
+    return _refresh(db, row, preferences, catalog, source=source,
+                    interpretation=parsed.interpretation, clarify=parsed.clarify)
 
 
 def search(

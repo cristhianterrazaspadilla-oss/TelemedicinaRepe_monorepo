@@ -13,6 +13,8 @@ export type Preferences = {
 export interface Guide {
   id: string;
   titulo: string;
+  proposito?: string;
+  consulta_disponible?: boolean;
   requisitos: string[];
   pasos: string[];
   errores: string[];
@@ -27,17 +29,33 @@ export interface HelpTurn {
   contexto?: string | null;
 }
 
+export interface HelpFilters {
+  fecha: string | null;
+  desde: string | null;
+  estado: 'PENDIENTE' | 'CONFIRMADA' | 'COMPLETADA' | 'CANCELADA' | null;
+}
+
+export interface HelpRecord {
+  titulo: string;
+  fecha: string | null;
+  hora: string | null;
+  estado: string | null;
+  detalle: string | null;
+}
+
 export interface HelpAction {
   tipo: 'orientar' | 'abrir' | 'reservar';
   id: string;
   etiqueta: string;
+  filtros?: HelpFilters | null;
 }
 
 export interface HelpReply {
   mensaje: string;
   guias: Guide[];
+  registros?: HelpRecord[];
   fuente: 'estatica' | 'gemini';
-  intencion: 'descubrir' | 'orientar' | 'abrir' | 'aclarar' | 'reservar' | 'fuera_de_alcance';
+  intencion: 'descubrir' | 'orientar' | 'abrir' | 'aclarar' | 'reservar' | 'fuera_de_alcance' | 'consultar';
   acciones: HelpAction[];
   tiene_mas: boolean;
   puede_reservar: boolean;

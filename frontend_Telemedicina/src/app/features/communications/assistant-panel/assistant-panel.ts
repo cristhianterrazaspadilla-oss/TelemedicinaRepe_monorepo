@@ -1,5 +1,6 @@
 import { afterNextRender, Component, computed, effect, ElementRef, inject, Injector, signal, untracked, viewChild, viewChildren } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { DatePipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { HttpErrorResponse } from '@angular/common/http';
 import { Router } from '@angular/router';
@@ -8,7 +9,7 @@ import { catchError, finalize, Observable, of, Subscription, switchMap, throwErr
 import { AuthService } from '../../../core/services/auth.service';
 import { TenantService } from '../../../core/services/tenant.service';
 import { TokenService } from '../../../core/services/token.service';
-import { AssistantApi, Booking, HelpAction, HelpReply, HelpTurn, Preferences } from './assistant-api';
+import { AssistantApi, Booking, HelpAction, HelpFilters, HelpReply, HelpTurn, Preferences } from './assistant-api';
 import { BookingOptions } from './booking-options';
 import { assistantDestination, assistantScreen, HelpGuides } from './help-guides';
 
@@ -22,7 +23,7 @@ interface Message {
 
 @Component({
   selector: 'app-assistant-panel',
-  imports: [FormsModule, HelpGuides, BookingOptions],
+  imports: [DatePipe, FormsModule, HelpGuides, BookingOptions],
   templateUrl: './assistant-panel.html',
   styleUrl: './assistant-panel.css',
 })
@@ -141,12 +142,14 @@ export class AssistantPanel {
     if (/^(?:ayuda|(?:volver|vuelve|volvamos) a (?:la )?ayuda|(?:quiero|necesito) ayuda|que puedes hacer)$/.test(phrase)) {
       return 'help';
     }
-    const namesAnotherFeature = /\b(?:mis citas|(?:mis )?documentos|buscar especialistas)\b/.test(phrase);
+    const namesAnotherFeature = /\b(?:mis(?: \w+){0,3} citas|documentos|buscar especialistas)\b/.test(phrase);
     if (!namesAnotherFeature) return 'booking';
 
     const asksForAccess = /^(?:(?:y\s+)?(?:como|donde)\s+(?:puedo\s+)?|(?:quiero|necesito)\s+)?(?:consultar|consulto|consulta|ver|veo|abrir|abro|abre|entrar|entro|encontrar|encuentro|acceder|accedo|buscar|busco)\b/.test(phrase);
     const statesPreference = /\b(?:que sea|prefiero|mejor|cambia(?:r)?|modifica(?:r)?)\b/.test(phrase);
-    if (asksForAccess && !statesPreference) return 'help';
+    const asksForRecords = /^(?:que|cuales|cuantas|tengo|dame|muestrame)\b/.test(phrase) &&
+      /\b(?:documentos|citas)\b/.test(phrase);
+    if ((asksForAccess || asksForRecords) && !statesPreference) return 'help';
     if (statesPreference && !asksForAccess) return 'booking';
     return 'clarify';
   }
@@ -157,7 +160,7 @@ export class AssistantPanel {
       if (this.mode() === 'booking') this.pauseBooking();
       this.help({ tema: action.id });
     } else if (action.tipo === 'abrir') {
-      this.navigate(action.id);
+      this.navigate(action.id, action.filtros);
     } else if (action.tipo === 'reservar' && action.id === 'reservar_consulta') {
       this.startBooking();
     }
@@ -219,11 +222,14 @@ export class AssistantPanel {
       : this.api.search(current, current.preferencias))), (response) => this.showBooking(response));
   }
 
-  protected navigate(id: string): void {
+  protected navigate(id: string, filters?: HelpFilters | null): void {
     const route = assistantDestination(id);
     if (!route) return;
     this.open.set(false);
-    void this.router.navigateByUrl(route);
+    const queryParams = filters && (id === 'consultas' || id === 'mis_citas')
+      ? { fecha: filters.fecha, desde: filters.desde, estado: filters.estado }
+      : undefined;
+    void this.router.navigateByUrl(queryParams ? this.router.createUrlTree([route], { queryParams }) : route);
   }
 
   private help(turn: HelpTurn): void {

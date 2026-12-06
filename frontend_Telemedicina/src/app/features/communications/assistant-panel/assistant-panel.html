@@ -34,7 +34,22 @@
                 <p class="speaker">{{ item.author }}</p>
                 <p class="break-words">{{ item.text }}</p>
                 @if (item.help; as reply) {
-                  @if (reply.intencion === 'orientar' && reply.guias.length) {
+                  @if (reply.registros?.length) {
+                    <ul aria-label="Resultados de la consulta" class="mt-2 grid gap-1">
+                      @for (record of reply.registros; track $index) {
+                        <li class="rounded-lg border border-slate-200 bg-white p-2">
+                          <p class="font-semibold">{{ record.titulo }}</p>
+                          @if (record.fecha) {
+                            <p>{{ (record.fecha + 'T12:00:00Z') | date:'dd/MM/yyyy':'UTC' }}{{ record.hora ? ' · ' + record.hora : '' }}</p>
+                          }
+                          @if (record.estado || record.detalle) {
+                            <p>{{ record.estado }}{{ record.estado && record.detalle ? ' · ' : '' }}{{ record.detalle }}</p>
+                          }
+                        </li>
+                      }
+                    </ul>
+                  }
+                  @if (reply.intencion === 'orientar'  && reply.guias.length) {
                     <app-help-guides [guides]="reply.guias" />
                   }
                 }

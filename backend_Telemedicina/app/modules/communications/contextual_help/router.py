@@ -13,7 +13,8 @@ from app.modules.auth.dependencies import get_current_tenant_id_opcional, get_cu
 from app.modules.auth.models import Clinica, Usuario
 from app.modules.medical_records.laboratory_measurements.dependencies import is_active_doctor
 from .catalog import LAB_READ, LAB_REVIEW
-from .context import read_topics, sign_topics
+from .context import read_context, sign_topics
+from .queries import QueryActor
 from .schemas import HelpRequest, HelpResponse
 from .service import answer
 
@@ -71,15 +72,24 @@ def help_message(
         else:
             can_book = True
     scope = (user.id_usuario, jti, tenant_id, role)
+    actor = QueryActor(db, user, tenant_id, role, permissions,
+                       appointments=role != "medico" or context is None or context.link.id_medico is not None,
+                       home_clinic=tenant_id == user.id_clinica)
     db.rollback()
-    return _reply(request, role, permissions, scope, active_doctor=can_use_laboratory, can_book=can_book)
+    return _reply(request, role, permissions, scope, active_doctor=can_use_laboratory, can_book=can_book,
+                  query_actor=actor)
 
 
-def _reply(request, role, permissions, scope, *, active_doctor=False, can_book=False):
-    previous = read_topics(request.contexto, scope) if scope[1] else ()
-    result = answer(request, role, permissions, active_doctor=active_doctor,
-                    can_book=can_book, previous_topics=previous)
-    if scope[1] and result.intencion in {"orientar", "abrir", "aclarar"} and result.guias:
+def _reply(request, role, permissions, scope, *, active_doctor=False, can_book=False, query_actor=None):
+    previous, prior_query = read_context(request.contexto, scope) if scope[1] else ((), None)
+    if prior_query and (not query_actor or prior_query.operacion not in query_actor.allowed()):
+        prior_query = None
+    result = answer(request, role, permissions, active_doctor=active_doctor, can_book=can_book,
+                    previous_topics=previous, previous_query=prior_query, query_actor=query_actor)
+    if scope[1] and result._query:
+        topic = query_actor.allowed()[result._query.operacion]
+        result.contexto = sign_topics((topic,), scope, result._query)
+    elif scope[1] and result.intencion in {"orientar", "abrir", "aclarar"} and result.guias:
         result.contexto = sign_topics(tuple(guide.id for guide in result.guias), scope)
     elif scope[1] and result.intencion == "descubrir" and previous:
         result.contexto = request.contexto

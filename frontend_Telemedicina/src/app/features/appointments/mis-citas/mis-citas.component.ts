@@ -1,10 +1,13 @@
-import { Component, OnInit, inject, signal, computed } from '@angular/core';
+import { Component, DestroyRef, OnInit, inject, signal, computed } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-import { Router, RouterLink } from '@angular/router';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { AppointmentService } from '../../../core/services/appointment.service';
 import { AuthService } from '../../../core/services/auth.service';
 import { ChatFloatingWidgetComponent } from '../../teleconsulta/components/chat-floating-widget/chat-floating-widget.component';
+
+import { appointmentListFilters } from '../appointment-list-filters';
 
 export interface PacienteCitaCard {
   id_cita: number;
@@ -51,6 +54,9 @@ export class MisCitasComponent implements OnInit {
   readonly appointmentService = inject(AppointmentService);
   readonly authService = inject(AuthService);
   private readonly router = inject(Router);
+  private readonly route = inject(ActivatedRoute);
+  private readonly destroyRef = inject(DestroyRef);
+  readonly assistantFilters = signal<{ date: string; from: string; status: string } | null>(null);
 
   // Filtro de instituciones
   readonly instituciones = [
@@ -117,7 +123,14 @@ export class MisCitasComponent implements OnInit {
     const inst = this.institucionSeleccionada();
 
     let list: PacienteCitaCard[] = [];
-    if (tab === 'proximas') list = this.citasProximas();
+    const filters = this.assistantFilters();
+    if (filters) {
+      list = this.todasLasCitas().filter((c) =>
+        (!filters.date || c.fechaCompleta === filters.date) &&
+        (!filters.from || c.fechaCompleta >= filters.from) &&
+        (filters.status ? c.estado === filters.status :
+          !filters.from || ['CONFIRMADA', 'PENDIENTE'].includes(c.estado)));
+    } else if (tab === 'proximas') list = this.citasProximas();
     else if (tab === 'espera') list = this.citasEspera();
     else if (tab === 'pasadas') list = this.citasPasadas();
     else if (tab === 'canceladas') list = this.citasCanceladas();
@@ -129,6 +142,10 @@ export class MisCitasComponent implements OnInit {
   });
 
   ngOnInit(): void {
+    this.route.queryParamMap.pipe(takeUntilDestroyed(this.destroyRef)).subscribe((params) => {
+      const filters = appointmentListFilters(params);
+      this.assistantFilters.set(filters.date || filters.from || filters.status ? filters : null);
+    });
     this.cargarCitasDesdeBackend();
   }
 

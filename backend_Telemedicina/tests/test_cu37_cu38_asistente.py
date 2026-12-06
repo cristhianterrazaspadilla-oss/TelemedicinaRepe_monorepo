@@ -267,7 +267,8 @@ def postgres():
         connection.execute(text(f"CREATE DATABASE {name}"))
     engine = create_engine(parsed.set(database=name))
     try:
-        config = Config("alembic.ini")
+        config = Config()
+        config.set_main_option("script_location", "alembic")
         with engine.connect() as connection:
             config.attributes["connection"] = connection
             command.upgrade(config, "head")

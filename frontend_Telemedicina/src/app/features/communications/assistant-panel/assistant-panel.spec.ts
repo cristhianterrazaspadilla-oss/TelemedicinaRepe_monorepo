@@ -2,7 +2,7 @@ import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { provideRouter } from '@angular/router';
+import { provideRouter, Router } from '@angular/router';
 import { of, Subject } from 'rxjs';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -105,6 +105,28 @@ describe('Panel de ayuda y reservas', () => {
     click('Retomar reserva');
     request('GET', '/reservas/draft').flush(booking);
     http.expectNone((req) => req.method === 'DELETE' || req.url.endsWith('/confirmar'));
+    http.verify();
+  });
+
+  it('muestra registros de lectura y navega con los filtros sin perder la reserva', async () => {
+    const { fixture, http, click, root, request, send } = await openBookingPanel();
+    const router = TestBed.inject(Router);
+    const navigate = vi.spyOn(router, 'navigateByUrl').mockResolvedValue(true);
+    await send('¿Cuáles son mis dos próximas citas pendientes?');
+    request('POST', '/ayuda').flush(helpReply({
+      intencion: 'consultar', contexto: 'citas-locales', mensaje: 'Citas pendientes.',
+      registros: [{ titulo: 'Consulta ficticia', fecha: '2027-01-12', hora: '09:00',
+        estado: 'PENDIENTE', detalle: 'PRESENCIAL' }],
+      acciones: [{ tipo: 'abrir', id: 'mis_citas', etiqueta: 'Ver listado completo',
+        filtros: { fecha: '2027-01-12', desde: null, estado: 'PENDIENTE' } }],
+    }));
+    fixture.detectChanges();
+    expect(root.querySelector('ul[aria-label="Resultados de la consulta"]')?.textContent).toContain('12/01/2027');
+    expect(root.textContent).toContain('La reserva sigue en preparación');
+    expect(root.textContent).toContain('Retomar reserva');
+    click('Ver listado completo');
+    expect(navigate.mock.calls[0][0].toString()).toBe('/mis-citas?fecha=2027-01-12&estado=PENDIENTE');
+    http.expectNone((req) => req.url.endsWith('/confirmar') || req.method === 'DELETE');
     http.verify();
   });
 

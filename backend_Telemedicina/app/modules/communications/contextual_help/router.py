@@ -1,15 +1,19 @@
 from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
 
 from app.core.conversational_ai import normalized
 from app.core.database import get_db
 from app.core.multitenancy import is_super_admin
+from app.core.security import decode_access_token
 from app.core.tenant_status import CANONICAL_ACTIVE, canonical_tenant_status
+from app.modules.appointments.conversational_booking.dependencies import booking_actor
 from app.modules.appointments.doctor_entity_links.context import resolve_active_medical_link_for_tenant
-from app.modules.auth.dependencies import get_current_tenant_id_opcional, get_current_user
+from app.modules.auth.dependencies import get_current_tenant_id_opcional, get_current_user, security
 from app.modules.auth.models import Clinica, Usuario
 from app.modules.medical_records.laboratory_measurements.dependencies import is_active_doctor
 from .catalog import LAB_READ, LAB_REVIEW
+from .context import read_topics, sign_topics
 from .schemas import HelpRequest, HelpResponse
 from .service import answer
 
@@ -23,9 +27,11 @@ def help_message(
     tenant_id: int | None = Depends(get_current_tenant_id_opcional),
     tenant_header: str | None = Header(None, alias="X-Tenant-ID"),
     db: Session = Depends(get_db),
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ):
+    jti = decode_access_token(credentials.credentials).get("jti") if credentials else None
     if is_super_admin(user):
-        return answer(request, "global", set())
+        return _reply(request, "global", set(), (user.id_usuario, jti, None, "global"))
     if tenant_header and tenant_header != str(tenant_id):
         raise HTTPException(403, "Clínica fuera del contexto autenticado")
     context = resolve_active_medical_link_for_tenant(db, user, tenant_id) if tenant_id else None
@@ -42,8 +48,7 @@ def help_message(
     if not clinic or canonical_tenant_status(clinic.estado) != CANONICAL_ACTIVE:
         if request.pantalla != "inicio":
             raise HTTPException(403, "Clínica fuera del contexto de ayuda")
-        return HelpResponse(mensaje="Selecciona una clínica activa para consultar sus guías.",
-                            guias=[], fuente="estatica")
+        return HelpResponse(mensaje="Selecciona una clínica activa para consultar sus guías.", intencion="aclarar")
     permissions = set(context.permisos) if context else {
         code
         for p in (user.rol_rel.permisos if user.rol_rel else ())
@@ -56,5 +61,26 @@ def help_message(
     can_use_laboratory = role == "medico" and LAB_READ <= permissions and is_active_doctor(
         db, user.id_usuario, tenant_id
     )
+    can_book = False
+    if role == "paciente" and credentials is not None:
+        try:
+            booking_actor(user, credentials, tenant_header, db)
+        except HTTPException as exc:
+            if exc.status_code not in (401, 403):
+                raise
+        else:
+            can_book = True
+    scope = (user.id_usuario, jti, tenant_id, role)
     db.rollback()
-    return answer(request, role, permissions, active_doctor=can_use_laboratory)
+    return _reply(request, role, permissions, scope, active_doctor=can_use_laboratory, can_book=can_book)
+
+
+def _reply(request, role, permissions, scope, *, active_doctor=False, can_book=False):
+    previous = read_topics(request.contexto, scope) if scope[1] else ()
+    result = answer(request, role, permissions, active_doctor=active_doctor,
+                    can_book=can_book, previous_topics=previous)
+    if scope[1] and result.intencion in {"orientar", "abrir", "aclarar"} and result.guias:
+        result.contexto = sign_topics(tuple(guide.id for guide in result.guias), scope)
+    elif scope[1] and result.intencion == "descubrir" and previous:
+        result.contexto = request.contexto
+    return result

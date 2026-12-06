@@ -1,10 +1,11 @@
-import { Component, input, output } from '@angular/core';
+import { Component, input } from '@angular/core';
 
 import { Guide } from './assistant-api';
 
 const DESTINATIONS: Readonly<Record<string, string>> = Object.freeze({
   inicio: '/', panel_global: '/admin/tenants', clinicas: '/admin/clinicas',
-  solicitudes: '/admin/tenant-requests', reportes: '/admin/reportes',
+  solicitudes: '/admin/tenant-requests', planes: '/admin/planes',
+  pacientes_panel: '/admin/pacientes', usuarios_panel: '/admin/usuarios', reportes: '/admin/reportes',
   documentos_panel: '/admin/documentos', agenda: '/admin/agenda',
   inicio_medico: '/admin/inicio-medico', lista_espera: '/admin/lista-espera',
   resultados_laboratorio: '/admin/resultados-laboratorio',
@@ -31,6 +32,4 @@ export function assistantScreen(url: string): string {
 })
 export class HelpGuides {
   readonly guides = input.required<Guide[]>();
-  readonly navigate = output<string>();
-  protected readonly destination = assistantDestination;
 }

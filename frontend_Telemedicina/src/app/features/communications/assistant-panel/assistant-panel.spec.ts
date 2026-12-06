@@ -8,18 +8,176 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { AuthService } from '../../../core/services/auth.service';
 import { TenantService } from '../../../core/services/tenant.service';
-import { AssistantApi, Booking, Guide, Slot } from './assistant-api';
+import { TokenService } from '../../../core/services/token.service';
+import { AssistantApi, Booking, HelpReply, Slot } from './assistant-api';
 import { AssistantPanel } from './assistant-panel';
 import { assistantDestination, assistantScreen } from './help-guides';
 
+const helpReply = (overrides: Partial<HelpReply> = {}): HelpReply => ({
+  mensaje: 'Ayuda', guias: [], fuente: 'estatica', intencion: 'descubrir',
+  acciones: [], tiene_mas: false, puede_reservar: true, contexto: null, ...overrides,
+});
+
+async function openBookingPanel() {
+  await TestBed.configureTestingModule({
+    imports: [AssistantPanel],
+    providers: [
+      provideRouter([]), provideHttpClient(), provideHttpClientTesting(),
+      { provide: AuthService, useValue: {
+        isAuthenticated: () => true, currentUser: () => ({ id_usuario: 12 }), isPaciente: () => true,
+      } },
+      { provide: TenantService, useValue: {
+        selectedTenantId: () => 2, clinicaId: () => 2, currentTenant: () => ({ rol: 'PACIENTE' }),
+        isClinicaActiva: () => true,
+      } },
+    ],
+  }).compileComponents();
+
+  const fixture = TestBed.createComponent(AssistantPanel);
+  const http = TestBed.inject(HttpTestingController);
+  const root: HTMLElement = fixture.nativeElement;
+  const button = (label: string) => Array.from(root.querySelectorAll('button'))
+    .find((item) => item.textContent?.trim() === label);
+  const click = (label: string) => {
+    button(label)!.click();
+    fixture.detectChanges();
+  };
+  const request = (method: string, path: string) => http.expectOne(
+    (match) => match.method === method && match.url.endsWith('/asistente' + path),
+  );
+  const send = async (text: string) => {
+    await fixture.whenStable();
+    const input = root.querySelector<HTMLInputElement>('input[name=message]')!;
+    input.value = text;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await fixture.whenStable();
+    input.form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    fixture.detectChanges();
+  };
+  const booking: Booking = {
+    id: 'draft', estado: 'RECOPILANDO', revision: 3, especialidades: [],
+    opciones: [], propuesta: null, resultado: null, mensaje: 'Indica tus preferencias',
+    preferencias: { fecha: '2027-01-12', especialidad: 'CUALQUIERA', franja: null, modalidad: null },
+  };
+  fixture.detectChanges();
+  click('Asistente');
+  request('POST', '/ayuda').flush(helpReply({ contexto: 'tema-previo' }));
+  fixture.detectChanges();
+  click('Reservar');
+  request('POST', '/reservas').flush(booking);
+  fixture.detectChanges();
+  return { fixture, http, root, button, click, request, send, booking };
+}
+
 describe('Panel de ayuda y reservas', () => {
+  it.each([
+    ['Que sea presencial', 'modalidad', 'PRESENCIAL', 'modality'],
+    ['Que sea por la tarde', 'franja', 'TARDE', 'time'],
+    ['Que sea presencial para luego verla en mis citas', 'modalidad', 'PRESENCIAL', 'modality'],
+  ])('envía «%s» como preferencia al borrador vigente', async (phrase, field, value, inputName) => {
+    const { fixture, http, root, request, send, booking } = await openBookingPanel();
+    await send(phrase);
+    const turn = request('POST', '/reservas/draft/mensaje');
+    expect(turn.request.body).toEqual({ mensaje: phrase, revision: booking.revision });
+    turn.flush({
+      ...booking, revision: 4, preferencias: { ...booking.preferencias, [field]: value },
+    });
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(root.querySelector<HTMLSelectElement>('select[name=' + inputName + ']')?.value).toBe(value);
+    http.expectNone((req) => req.url.endsWith('/ayuda') || req.url.endsWith('/confirmar'));
+    http.verify();
+  });
+
+  it('pide aclaración por un tema aislado y pausa el borrador ante una consulta clara de ayuda', async () => {
+    const { fixture, http, root, request, send, click, booking } = await openBookingPanel();
+    await send('Mis citas');
+    expect(root.textContent).toContain('¿Quieres seguir con la reserva o consultar ayuda?');
+    http.expectNone(() => true);
+
+    const question = '¿Cómo consulto mis documentos?';
+    await send(question);
+    const help = request('POST', '/ayuda');
+    expect(help.request.body).toMatchObject({ mensaje: question, contexto: 'tema-previo' });
+    help.flush(helpReply({ mensaje: 'Abre Mis documentos.' }));
+    fixture.detectChanges();
+    expect(root.textContent).toContain('La reserva sigue en preparación');
+    click('Retomar reserva');
+    request('GET', '/reservas/draft').flush(booking);
+    http.expectNone((req) => req.method === 'DELETE' || req.url.endsWith('/confirmar'));
+    http.verify();
+  });
+
+  it.each([
+    ['botón', 404, 'Conversación no encontrada', 'Not Found'],
+    ['botón', 409, 'La conversación terminó. Inicia otra para reservar.', 'Conflict'],
+    ['texto', 404, 'Conversación no encontrada', 'Not Found'],
+    ['texto', 409, 'La conversación terminó. Inicia otra para reservar.', 'Conflict'],
+  ])('retira el borrador con %s y HTTP %i y exige una acción para abrir otro', async (method, status, detail, statusText) => {
+    const { fixture, http, root, button, request, send, click, booking } = await openBookingPanel();
+    click('Ayuda');
+    if (method === 'botón') {
+      click('Retomar reserva');
+    } else {
+      await send('Quiero una consulta');
+      request('POST', '/ayuda').flush(helpReply({ intencion: 'reservar' }));
+    }
+    request('GET', '/reservas/draft').flush({ detail }, { status, statusText });
+    fixture.detectChanges();
+    expect(root.textContent).toContain('La conversación anterior ya no está disponible');
+    expect(button('Retomar reserva')).toBeUndefined();
+    http.expectNone(() => true);
+
+    click('Iniciar otra reserva');
+    request('POST', '/reservas').flush({ ...booking, id: 'new', revision: 0 });
+    fixture.detectChanges();
+    await send('Por la tarde');
+    request('POST', '/reservas/new/mensaje').flush({ ...booking, id: 'new', revision: 1 });
+    http.expectNone((req) => req.url.endsWith('/reservas/draft') || req.url.endsWith('/confirmar'));
+    http.verify();
+  });
+
+  it('conserva el borrador si el 409 corresponde a revisión después de retomar por texto', async () => {
+    const { fixture, http, button, request, send, click, booking } = await openBookingPanel();
+    click('Ayuda');
+    await send('Quiero una consulta');
+    request('POST', '/ayuda').flush(helpReply({ intencion: 'reservar' }));
+    request('GET', '/reservas/draft').flush(booking);
+    request('POST', '/reservas/draft/mensaje').flush(
+      { detail: 'La conversación cambió. Actualiza sus datos antes de continuar.' },
+      { status: 409, statusText: 'Conflict' },
+    );
+    fixture.detectChanges();
+    expect(button('Actualizar disponibilidad')).toBeDefined();
+    expect(button('Iniciar otra reserva')).toBeUndefined();
+    click('Ayuda');
+    expect(button('Retomar reserva')).toBeDefined();
+    http.verify();
+  });
+
+  it('conserva el borrador al recibir un 409 al leerlo sin indicación de expiración', async () => {
+    const { fixture, http, root, button, request, click } = await openBookingPanel();
+    click('Ayuda');
+    click('Retomar reserva');
+    request('GET', '/reservas/draft').flush(
+      { detail: 'Conflicto temporal al recuperar los datos.' }, { status: 409, statusText: 'Conflict' },
+    );
+    fixture.detectChanges();
+    expect(root.textContent).toContain('Conflicto temporal');
+    expect(button('Retomar reserva')).toBeDefined();
+    expect(button('Iniciar otra reserva')).toBeUndefined();
+    http.verify();
+  });
+
   it('descarta una respuesta tardía cuando cambia la clínica', async () => {
     const selectedTenantId = signal<number | null>(2);
+    const jti = signal('primera-sesion');
     const authenticated = signal(true);
-    const delayed = new Subject<{ mensaje: string; guias: Guide[] }>();
+    const delayed = new Subject<HelpReply>();
     const help = vi.fn()
       .mockReturnValueOnce(delayed)
-      .mockReturnValueOnce(of({ mensaje: 'Ayuda actual', guias: [] }));
+      .mockReturnValueOnce(of(helpReply({ mensaje: 'Ayuda actual', contexto: 'actual' })))
+      .mockReturnValueOnce(of(helpReply({ mensaje: 'Otra sesión' })));
     await TestBed.configureTestingModule({
       imports: [AssistantPanel],
       providers: [
@@ -32,6 +190,7 @@ describe('Panel de ayuda y reservas', () => {
           isClinicaActiva: () => true,
         } },
         { provide: AssistantApi, useValue: { help } },
+        { provide: TokenService, useValue: { decodeToken: () => ({ jti: jti() }) } },
       ],
     }).compileComponents();
     const fixture = TestBed.createComponent(AssistantPanel);
@@ -41,12 +200,18 @@ describe('Panel de ayuda y reservas', () => {
     fixture.detectChanges();
     expect(root.textContent).toContain('Procesando');
     selectedTenantId.set(3);
-    delayed.next({ mensaje: 'Respuesta de la clínica anterior', guias: [] });
+    delayed.next(helpReply({ mensaje: 'Respuesta de la clínica anterior', contexto: 'anterior' }));
     fixture.detectChanges();
     root.querySelector('button')?.click();
     fixture.detectChanges();
     expect(root.textContent).toContain('Ayuda actual');
     expect(root.textContent).not.toContain('Respuesta de la clínica anterior');
+    jti.set('otra-sesion');
+    fixture.detectChanges();
+    root.querySelector('button')?.click();
+    fixture.detectChanges();
+    expect(help).toHaveBeenLastCalledWith('inicio', { contexto: null });
+    expect(root.textContent).not.toContain('Ayuda actual');
     authenticated.set(false);
     fixture.detectChanges();
     expect(root.querySelector('button')).toBeNull();
@@ -85,7 +250,7 @@ describe('Panel de ayuda y reservas', () => {
     };
     fixture.detectChanges();
     button('Asistente')?.click();
-    http.expectOne((request) => request.url.endsWith('/asistente/ayuda')).flush({ mensaje: 'Ayuda', guias: [] });
+    http.expectOne((request) => request.url.endsWith('/asistente/ayuda')).flush(helpReply());
     fixture.detectChanges();
     await fixture.whenStable();
     const message = root.querySelector<HTMLInputElement>('input[name=message]')!;
@@ -96,6 +261,9 @@ describe('Panel de ayuda y reservas', () => {
     fixture.detectChanges();
     expect(button('Enviar')?.disabled).toBe(false);
     button('Enviar')!.click();
+    const intent = http.expectOne((request) => request.url.endsWith('/asistente/ayuda'));
+    expect(intent.request.body.mensaje).toBe(phrase);
+    intent.flush(helpReply({ intencion: 'reservar' }));
     http.expectOne((request) => request.url.endsWith('/asistente/reservas')).flush(booking);
     const turn = http.expectOne((request) => request.url.endsWith('/spanish-date/mensaje'));
     expect(turn.request.body).toEqual({ revision: 0, mensaje: phrase });
@@ -161,21 +329,46 @@ describe('Panel de ayuda y reservas', () => {
     fixture.detectChanges();
 
     button('Asistente')?.click();
-    http.expectOne((request) => request.url.endsWith('/asistente/ayuda')).flush({ mensaje: 'Ayuda', guias: [] });
+    http.expectOne((request) => request.url.endsWith('/asistente/ayuda')).flush(helpReply({
+      acciones: [{ tipo: 'reservar', id: 'reservar_consulta', etiqueta: 'Reservar consulta' }],
+    }));
     fixture.detectChanges();
-    button('Reservar')?.click();
+    button('Reservar consulta')?.click();
     http.expectOne((request) => request.url.endsWith('/asistente/reservas')).flush(booking);
     fixture.detectChanges();
     button('Elegir horario')?.click();
     const prepare = http.expectOne((request) => request.url.endsWith('/conversation/propuesta'));
     expect(prepare.request.body).toEqual({ revision: 1, opcion_id: slot.id });
-    prepare.flush({
+    const proposal: Booking = {
       ...booking, estado: 'PROPUESTA', revision: 2,
       propuesta: { id: 'visible-proposal', vence: '2027-01-12T12:00:00Z', turno: slot },
-    });
+    };
+    prepare.flush(proposal);
     fixture.detectChanges();
-
+    button('Ayuda')?.click();
+    fixture.detectChanges();
+    expect(button('Confirmar reserva')).toBeUndefined();
+    expect(root.textContent).toContain('La reserva sigue en preparación');
+    button('Retomar reserva')?.click();
+    const resume = http.expectOne((request) => request.url.endsWith('/reservas/conversation'));
+    expect(resume.request.method).toBe('GET');
+    resume.flush(proposal);
+    fixture.detectChanges();
+    http.expectNone((request) => request.method === 'DELETE');
     expect(root.textContent).toContain('120.00 BOB');
+
+    await fixture.whenStable();
+    const message = root.querySelector<HTMLInputElement>('input[name=message]')!;
+    message.value = 'Confirma la reserva';
+    message.dispatchEvent(new Event('input', { bubbles: true }));
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(button('Enviar')?.disabled).toBe(false);
+    message.form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    const text = http.expectOne((request) => request.url.endsWith('/conversation/mensaje'));
+    expect(text.request.body.mensaje).toBe('Confirma la reserva');
+    text.flush(proposal);
+    fixture.detectChanges();
     http.expectNone((request) => request.url.endsWith('/confirmar'));
     button('Confirmar reserva')?.click();
     const confirm = http.expectOne((request) => request.url.endsWith('/conversation/confirmar'));

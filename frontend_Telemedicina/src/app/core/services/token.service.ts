@@ -8,6 +8,7 @@ export interface DecodedToken {
   token_version?: number;
   type?: string;
   exp?: number;
+  jti?: string;
 }
 
 @Injectable({
@@ -79,6 +80,7 @@ export class TokenService {
         token_version: raw.token_version,
         type: raw.type,
         exp: raw.exp,
+        jti: typeof raw.jti === 'string' ? raw.jti : undefined,
       };
     } catch {
       return null;

@@ -27,3 +27,11 @@ Se admiten fechas ISO, relativas y en español con día, mes y año. `CUALQUIERA
 La respuesta de mensaje puede incluir `interpretacion` con valores `validada`, `respaldo` o `aclaracion`. `respaldo` indica que Gemini no pudo validar el conjunto reconocido y que el formulario conserva los datos fiables. Solo se solicitan los campos pendientes. `aclaracion` indica que el usuario debe resolver un dato específico antes de buscar. En búsquedas manuales y otras acciones el campo es nulo.
 
 Una intención explícita de cambiar fecha, especialidad, franja u horario, o modalidad invalida la propuesta y las opciones anteriores, aunque el mensaje omita el nuevo valor. Se conserva el resto de las preferencias. Cuando falta el nuevo valor, se limpia el campo solicitado y se pide únicamente su reemplazo. Si el valor es válido, se vuelve a buscar con los demás filtros conservados. Confirmar el identificador de la propuesta anterior devuelve 409.
+
+## Transición desde y hacia CU37
+
+El paciente que cumple `booking_actor` puede iniciar CU38 a partir de una solicitud natural identificada por CU37 o una acción autorizada `reservar_consulta`. La interfaz conserva el flujo existente y envía las preferencias a `/reservas/{id}/mensaje`. Volver a ayuda oculta las opciones y el resumen, informa cómo retomar la misma conversación y conserva su vigencia en el servidor. Al retomar se recupera su estado. **Nueva conversación** y el cambio de sesión o clínica descartan el contexto local. El texto «Confirma la reserva» nunca invoca `/confirmar`. El recibo persistido es la única evidencia de éxito.
+
+Una respuesta de preferencia dentro de una reserva sigue en CU38. La interfaz pasa a CU37 al reconocer una solicitud clara de ayuda o de consulta de otra función. Si el mensaje solo menciona un tema y el cambio de intención es incierto, pide aclaración sin consultar al proveedor ni descartar el borrador.
+
+Al retomar por botón o texto, `GET /{id}` puede indicar que la conversación dejó de estar disponible mediante HTTP 404 o HTTP 409 con `detail` «La conversación terminó. Inicia otra para reservar.». En esos casos el cliente descarta el ID y ofrece iniciar otra reserva. Una revisión obsoleta o un conflicto de propuesta sigue el recorrido de actualización de disponibilidad. La recuperación no crea otra conversación hasta que el usuario lo solicita y nunca confirma una cita.

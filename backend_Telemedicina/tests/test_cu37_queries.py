@@ -269,6 +269,7 @@ def test_greeting_with_question_and_signed_context(actors, monkeypatch, gemini_a
     assert not greeting["acciones"] and not greeting["guias"] and not greeting["tiene_mas"]
     options = turn(actors, user, "¿Qué puedes hacer?", greeting["contexto"])
     assert "Puedo consultar tus citas" in options["mensaje"] and options["tiene_mas"]
+    assert "¿Qué citas tengo mañana?" in options["mensaje"]
     assert options["contexto"] == first["contexto"]
     listing = turn(actors, user, "¿Y cómo entro?", options["contexto"])
     assert listing["acciones"][0]["filtros"] == first["acciones"][0]["filtros"]
@@ -279,3 +280,73 @@ def test_new_user_gets_a_first_step_for_the_current_screen(actors):
     assert reply["intencion"] == "orientar"
     assert "Mis citas reúne las citas vinculadas a tu ficha" in reply["mensaje"]
     assert "pestaña Próximas" in reply["mensaje"]
+
+@pytest.mark.parametrize(("user", "hours", "destination"), [
+    ("anapaciente1", ["09:00", "10:00"], "mis_citas"),
+    ("elisamedico1", ["09:00", "10:00", "12:00"], "consultas"),
+])
+def test_greet_page_and_open_list_for_two_or_three_appointments(actors, monkeypatch, user, hours, destination):
+    monkeypatch.setattr(conversational_ai, "select_guides", lambda *_: None)
+    first = turn(actors, user, "Hola, ¿qué citas tengo mañana?")
+    assert [row["hora"] for row in first["registros"]] == hours[:2]
+    tomorrow = (datetime.now(LOCAL_TZ).date() + timedelta(days=1)).isoformat()
+    pretty_date = datetime.fromisoformat(tomorrow).strftime("%d/%m/%Y")
+    button = first["acciones"][0]
+    original = actors.client.get("/api/v1/citas", headers=actors.headers[user], params={"fecha": tomorrow})
+    assert original.status_code == 200
+    assert [row["hora_inicio"] for row in original.json()["items"]] == hours
+    assert button["id"] == destination and button["filtros"]["fecha"] == tomorrow
+
+    greeting = turn(actors, user, "Hola", first["contexto"])
+    assert greeting["intencion"] == "saludar" and greeting["contexto"] == first["contexto"]
+    assert not greeting["acciones"]
+    following = turn(actors, user, "Y la siguiente?", greeting["contexto"])
+    assert [row["hora"] for row in following["registros"]] == hours[2:]
+    assert following["acciones"] == [button]
+    exhausted = following if len(hours) == 2 else turn(actors, user, "Y la siguiente?", following["contexto"])
+    assert not exhausted["registros"]
+    assert "No hay más citas" in exhausted["mensaje"] and pretty_date in exhausted["mensaje"]
+    assert "otra fecha" in exhausted["mensaje"]
+    assert exhausted["acciones"] == [button]
+
+    def no_provider(*_):
+        pytest.fail("La navegación usa la consulta firmada sin llamar al proveedor")
+
+    monkeypatch.setattr(conversational_ai, "select_guides", no_provider)
+    for phrase in ("Ver listado completo", "Abre el listado", "Llévame a la lista completa"):
+        opened = turn(actors, user, phrase, exhausted["contexto"])
+        assert opened["intencion"] == "abrir" and opened["acciones"] == [button]
+        assert not opened["registros"]
+
+
+def test_open_text_keeps_status_and_empty_search_stays_distinct(actors, monkeypatch):
+    monkeypatch.setattr(conversational_ai, "select_guides", lambda *_: None)
+    user = "anapaciente1"
+    first = turn(actors, user, "¿Tengo citas confirmadas mañana?")
+    exhausted = turn(actors, user, "Y la siguiente?", first["contexto"])
+    assert "estado «confirmada»" in exhausted["mensaje"]
+    opened = turn(actors, user, "Ver listado completo", exhausted["contexto"])
+    assert opened["acciones"] == first["acciones"]
+    assert opened["acciones"][0]["filtros"]["estado"] == "CONFIRMADA"
+
+    day = (datetime.now(LOCAL_TZ).date() + timedelta(days=100)).isoformat()
+    empty = turn(actors, user, f"¿Tengo citas el {day}?")
+    assert not empty["registros"] and "No encontré citas" in empty["mensaje"]
+    assert "No hay más" not in empty["mensaje"]
+    again = turn(actors, user, "Y la siguiente?", empty["contexto"])
+    assert "No encontré citas" in again["mensaje"] and again["acciones"] == empty["acciones"]
+
+
+def test_open_list_requires_its_context_or_the_pending_filter(actors, monkeypatch):
+    monkeypatch.setattr(conversational_ai, "select_guides", lambda *_: None)
+    user = "anapaciente1"
+    first = turn(actors, user, "¿Tengo citas el 12/01?")
+    pending = turn(actors, user, "Abre el listado", first["contexto"])
+    assert pending["intencion"] == "aclarar"
+    assert "¿Qué fecha quieres consultar?" in pending["mensaje"] and not pending["acciones"]
+    assert pending["contexto"]
+    for owner in (user, "elenapaciente3"):
+        # Without a context, or with a context from another clinic, there is no implicit destination.
+        reply = turn(actors, owner, "Ver listado completo", first["contexto"] if owner != user else None)
+        assert reply["intencion"] == "aclarar" and "¿Qué listado quieres abrir?" in reply["mensaje"]
+        assert not reply["acciones"]

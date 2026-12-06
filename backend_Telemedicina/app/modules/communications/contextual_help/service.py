@@ -5,7 +5,7 @@ from fastapi import HTTPException
 
 from app.core import conversational_ai
 from .catalog import AUTHENTICATED, CATALOG, PURPOSES
-from .queries import QueryActor, allows_query, execute, listing_action, query_fragment, query_hint
+from .queries import CLARIFICATION_PROMPTS, QueryActor, allows_query, execute, listing_action, query_fragment, query_hint
 from .schemas import Guide, GuideSelection, HelpAction, HelpRequest, HelpResponse, Operation, QueryContext
 
 logger = logging.getLogger(__name__)
@@ -21,6 +21,13 @@ PRIORITIES = {
     "recepcion": ("consultas", "agenda", "pacientes_panel"),
     "paciente": ("mis_citas", "mis_documentos", "especialistas"),
 }
+GUIDE_EXAMPLES = {
+    "global": "¿Cómo reviso las solicitudes de ingreso?",
+    "admin": "¿Cómo genero un reporte?",
+    "medico": "¿Cómo uso la agenda?",
+    "recepcion": "¿Para qué sirve la fila virtual?",
+    "paciente": "¿Cómo busco especialistas?",
+}
 BOOKING = HelpAction(tipo="reservar", id="reservar_consulta", etiqueta="Reservar consulta")
 SENSITIVE = re.compile(
     r"\b(?:mi diagnostico|mis sintomas|mi medicacion|mi historial|informe adjunto|carnet|contrasena|"
@@ -35,6 +42,13 @@ BOOKING_REQUEST = re.compile(
 CURRENT_SCREEN = re.compile(r"\b(?:esta pantalla|esta seccion|este apartado|que puedo hacer aqui|como empiezo aqui|para que sirve aqui|soy nuevo.*aqui)\b")
 COMPARISON = re.compile(r"\b(?:diferencia(?:s)?|distingue|compara|comparar)\b")
 FOLLOW_UP = re.compile(r"^(?:y\s+)?(?:como|donde)\s+(?:entro|accedo|llego|lo veo|la veo|lo abro|la abro|hago|sigo)\b")
+OPEN_QUERY_LIST = re.compile(
+    r"^(?:por favor[,]?\s+)?(?:(?:quiero|puedo|puedes|podrias|me puedes|me podrias)\s+)?"
+    r"(?:(?:ver|abrir|abre|muestra(?:me)?|ensena(?:me)?|consultar|consulta|mostrar|busca)\s+(?:el |la )?"
+    r"|(?:llevame|vamos|ir)\s+(?:al |a la ))"
+    r"(?:listado(?: completo| original)?|lista(?: completa| original)?)"
+    r"(?: de (?:esta|la) consulta)?(?:[,]?\s+por favor)?[.!? ]*$"
+)
 GREETING_PREFIX = re.compile(
     r"^(?:(?:hola(?: asistente)?|buen dia|buenos dias|buenas tardes|buenas noches|buenas|que tal|como estas)"
     r"(?=$|[\s,.;:!?¡¿])[\s,.;:!?¡¿]*)+"
@@ -160,6 +174,15 @@ def answer(
                 message += f" Puedo consultar {description}."
             if can_book:
                 message += " También puedo ayudarte a preparar una reserva."
+            examples = [GUIDE_EXAMPLES[role]]
+            if "citas" in operations:
+                examples.append("¿Qué citas tengo mañana?" if role in {"medico", "paciente"}
+                                else "¿Qué citas tiene la clínica hoy?")
+            elif "documentos" in operations:
+                examples.append("¿Qué documentos tengo disponibles?")
+            elif guides:
+                examples.append(f"¿Para qué sirve {guides[0].titulo}?")
+            message += " Prueba con " + " o ".join(f"«{example}»" for example in examples) + "."
         return HelpResponse(mensaje=message, intencion="descubrir", guias=guides, acciones=actions,
                             tiene_mas=more, fuente=source, puede_reservar=can_book)
 
@@ -232,18 +255,24 @@ def answer(
             )
         return HelpResponse(mensaje="¿Qué dos apartados autorizados quieres comparar?", intencion="aclarar")
 
-    if follow_up and not matches:
-        if previous_query and previous_query.operacion in operations:
+    asks_for_list = bool(OPEN_QUERY_LIST.fullmatch(question))
+    if asks_for_list or (follow_up and not matches):
+        if query_actor and previous_query and previous_query.operacion in operations:
             if previous_query.por_aclarar:
-                result = HelpResponse(mensaje="Completa primero el dato solicitado para abrir la consulta con sus filtros.",
+                result = HelpResponse(mensaje=CLARIFICATION_PROMPTS[previous_query.por_aclarar[0]],
                                       intencion="aclarar", puede_reservar=can_book)
-                result._query = previous_query
-                return result
-            action = listing_action(previous_query, query_actor)
-            result = HelpResponse(mensaje="Puedes abrir el listado con el contexto de tu consulta.",
-                                  intencion="abrir", acciones=[action], puede_reservar=can_book)
+            else:
+                action = listing_action(previous_query, query_actor)
+                result = HelpResponse(mensaje="Puedes abrir el listado con los filtros de tu consulta.",
+                                      intencion="abrir", acciones=[action], puede_reservar=can_book)
             result._query = previous_query
             return result
+        if asks_for_list:
+            example = next((available[key].titulo for key in PRIORITIES[role] if key in available), None)
+            prompt = "¿Qué listado quieres abrir?"
+            if example:
+                prompt += f" Indica el apartado, por ejemplo «{example}»."
+            return HelpResponse(mensaje=prompt, intencion="aclarar", puede_reservar=can_book)
         matches = prior
     elif len(matches) > 1 and request.pantalla in [guide.id for guide in matches]:
         if sum(guide.destino == "resultados_laboratorio" or guide.id.endswith("_laboratorio")

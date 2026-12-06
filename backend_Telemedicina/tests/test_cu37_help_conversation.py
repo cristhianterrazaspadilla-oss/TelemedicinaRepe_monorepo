@@ -32,6 +32,7 @@ def test_explicit_discovery_is_authorized_and_paginated(monkeypatch, role, permi
         reply = answer(HelpRequest(pantalla="inicio", **options), role, permissions, can_book=eligible)
         assert reply.intencion == "descubrir"
         assert reply.mensaje.startswith("Puedo explicarte cómo usar")
+        assert "Prueba con «¿" in reply.mensaje and "?»" in reply.mensaje
         assert reply.fuente == "estatica"
         assert [action.id for action in reply.acciones] == expected
         assert ("preparar una reserva" in reply.mensaje) == eligible

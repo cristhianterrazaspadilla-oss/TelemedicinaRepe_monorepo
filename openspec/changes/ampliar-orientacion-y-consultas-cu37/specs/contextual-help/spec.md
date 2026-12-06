@@ -19,7 +19,7 @@ The system SHALL distinguish panel welcome, social greeting, capability discover
 
 #### Scenario: Asking what the assistant can do
 - **WHEN** an actor asks about capabilities or selects Help
-- **THEN** the response summarizes the capabilities authorized in that session and offers authorized suggestions
+- **THEN** the response summarizes the capabilities authorized in that session and offers useful example questions and authorized suggestions
 
 #### Scenario: A greeting precedes a request
 - **WHEN** an actor greets and asks a concrete question in the same turn
@@ -53,6 +53,15 @@ The system SHALL offer bounded read operations for appointments, the doctor's da
 #### Scenario: A short answer resolves a pending filter
 - **WHEN** an actor supplies only the date or positive status requested by a previous clarification
 - **THEN** the server resumes the signed operation with its other verified filters and revalidates scope before querying
+
+#### Scenario: The next page is exhausted
+- **WHEN** an actor asks for the next result after viewing records and there are no more for those filters
+- **THEN** the server explains that the current query is exhausted, retains the same date and filters and offers the authorized listing
+
+#### Scenario: Open the current listing by text
+- **WHEN** an actor asks to open the complete listing
+- **THEN** the server offers the same authorized destination and filters as the current query
+- **AND** if the context or a required filter is missing, it asks for the missing information
 
 ### Requirement: Reservation remains explicit
 

@@ -52,6 +52,10 @@ EXPLICIT_GUIDANCE = re.compile(
 PAGING = re.compile(r"^(?:y )?(?:(?:la|el) siguiente|siguiente|las siguientes|(?:muestrame |ver )?(?:tod[ao]s|mas))\b")
 DATE_PROMPT = "¿Qué fecha quieres consultar? Indica el día completo, con el año."
 STATE_PROMPT = "¿Qué estado de cita quieres consultar: pendiente, confirmada, completada o cancelada?"
+CLARIFICATION_PROMPTS = {"fecha": DATE_PROMPT, "estado": STATE_PROMPT}
+STATE_LABELS = {
+    "PENDIENTE": "pendiente", "CONFIRMADA": "confirmada", "COMPLETADA": "completada", "CANCELADA": "cancelada",
+}
 
 
 @dataclass(frozen=True)
@@ -147,7 +151,7 @@ def _filter_query(question: str, proposal: QuerySelection, previous: QueryContex
 
     filters = context.filtros
     unresolved = set(context.por_aclarar)
-    issues = {"fecha": DATE_PROMPT, "estado": STATE_PROMPT}
+    issues = CLARIFICATION_PROMPTS.copy()
     try:
         requested = _requested_date(question, today)
         if requested:
@@ -192,6 +196,17 @@ def _filter_query(question: str, proposal: QuerySelection, previous: QueryContex
     return context, None
 
 
+def _appointment_scope(filters: QueryFilters) -> str:
+    state = STATE_LABELS.get(filters.estado)
+    status = f"con estado «{state}»" if state else "en todos los estados"
+    if filters.fecha:
+        return f"para el {filters.fecha:%d/%m/%Y} {status}"
+    if filters.desde:
+        status = status if state else "con estado pendiente o confirmada"
+        return f"desde el {filters.desde:%d/%m/%Y} {status}"
+    return status
+
+
 def execute(question: str, proposal: QuerySelection, actor: QueryActor, previous: QueryContext | None):
     operations = actor.allowed()
     if proposal.operacion not in operations:
@@ -231,18 +246,21 @@ def execute(question: str, proposal: QuerySelection, actor: QueryActor, previous
         if operation in {"citas", "agenda"}:
             period = filters.fecha.strftime("%d/%m/%Y") if filters.fecha else "próximas" if filters.desde else ""
             if filters.estado:
-                period = " · ".join(filter(None, (period, {"PENDIENTE": "pendientes", "CONFIRMADA": "confirmadas", "COMPLETADA": "completadas", "CANCELADA": "canceladas"}[filters.estado])))
+                period = " · ".join(filter(None, (period, f"{STATE_LABELS[filters.estado]}s")))
             message = f"Citas {period}. Horas de Bolivia." if period else "Citas. Horas de Bolivia."
         else:
             message = {"documentos": "Documentos recientes disponibles.", "espera": "Estas son las solicitudes visibles en la lista de espera."}[operation]
         if proposal.seguimiento == "todas":
             message += f" El chat muestra hasta {MAX_LIMIT}; puedes abrir el listado completo."
     elif offset >= LAST_OFFSET:
-        message = "Llegaste al límite del chat. Puedes continuar en el listado."
+        scope = f" de citas {_appointment_scope(filters)}" if operation in {"citas", "agenda"} else ""
+        message = f"Llegaste al límite del chat. Puedes continuar en el listado{scope}."
     elif operation in {"citas", "agenda"}:
-        message = "No encontré citas con esos filtros. ¿Quieres consultar otra fecha o estado?"
+        outcome = "No hay más citas" if offset else "No encontré citas"
+        message = f"{outcome} {_appointment_scope(filters)}. Puedes abrir el listado o indicar otra fecha."
     else:
-        message = "No encontré más registros disponibles. Puedes consultar el listado."
+        outcome = "No hay más registros" if offset else "No encontré registros"
+        message = f"{outcome} para esta consulta. Puedes abrir el listado."
     return HelpResponse(mensaje=message, intencion="consultar", registros=records,
                         acciones=[listing_action(context, actor)]), context
 

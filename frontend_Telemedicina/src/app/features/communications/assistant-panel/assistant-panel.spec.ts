@@ -175,23 +175,38 @@ describe('Panel de ayuda y reservas', () => {
     http.verify();
   });
 
-  it('muestra registros de lectura y navega con los filtros sin perder la reserva', async () => {
+  it.each(['botón', 'texto'])('navega con los filtros por %s sin perder la reserva', async (entry) => {
     const { fixture, http, click, root, request, send } = await openBookingPanel();
     const router = TestBed.inject(Router);
     const navigate = vi.spyOn(router, 'navigateByUrl').mockResolvedValue(true);
+    const action = {
+      tipo: 'abrir', id: 'mis_citas', etiqueta: 'Ver listado completo',
+      filtros: { fecha: '2027-01-12', desde: null, estado: 'PENDIENTE' },
+    } as const;
     await send('¿Cuáles son mis dos próximas citas pendientes?');
     request('POST', '/ayuda').flush(helpReply({
       intencion: 'consultar', contexto: 'citas-locales', mensaje: 'Citas pendientes.',
       registros: [{ titulo: 'Consulta ficticia', fecha: '2027-01-12', hora: '09:00',
         estado: 'PENDIENTE', detalle: 'PRESENCIAL' }],
-      acciones: [{ tipo: 'abrir', id: 'mis_citas', etiqueta: 'Ver listado completo',
-        filtros: { fecha: '2027-01-12', desde: null, estado: 'PENDIENTE' } }],
+      acciones: [action],
     }));
     fixture.detectChanges();
     expect(root.querySelector('ul[aria-label="Resultados de la consulta"]')?.textContent).toContain('12/01/2027');
     expect(root.textContent).toContain('La reserva sigue en preparación');
     expect(root.textContent).toContain('Retomar reserva');
-    click('Ver listado completo');
+    if (entry === 'texto') {
+      await send('Ver listado completo');
+      const listing = request('POST', '/ayuda');
+      expect(listing.request.body).toMatchObject({ mensaje: 'Ver listado completo', contexto: 'citas-locales' });
+      listing.flush(helpReply({ intencion: 'abrir', mensaje: 'Abre el listado con los filtros.', acciones: [action] }));
+      fixture.detectChanges();
+      const messages = root.querySelectorAll('[role="log"] article');
+      const button = messages[messages.length - 1].querySelector<HTMLButtonElement>('button');
+      expect(button?.textContent?.trim()).toBe('Ver listado completo');
+      button?.click();
+    } else {
+      click('Ver listado completo');
+    }
     expect(navigate.mock.calls[0][0].toString()).toBe('/mis-citas?fecha=2027-01-12&estado=PENDIENTE');
     http.expectNone((req) => req.url.endsWith('/confirmar') || req.method === 'DELETE');
     http.verify();

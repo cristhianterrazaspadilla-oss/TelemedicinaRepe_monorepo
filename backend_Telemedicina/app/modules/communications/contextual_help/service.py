@@ -1,3 +1,4 @@
+import logging
 import re
 
 from fastapi import HTTPException
@@ -5,6 +6,8 @@ from fastapi import HTTPException
 from app.core import conversational_ai
 from .catalog import AUTHENTICATED, CATALOG, STAFF
 from .schemas import Guide, GuideSelection, HelpAction, HelpRequest, HelpResponse
+
+logger = logging.getLogger(__name__)
 
 SCREENS = {
     "inicio": AUTHENTICATED, "panel_admin": frozenset({"admin"}),
@@ -31,19 +34,58 @@ BOOKING_REQUEST = re.compile(
 FOLLOW_UP = re.compile(r"^(?:y\s+)?(?:como|donde)\s+(?:entro|accedo|llego|lo veo|la veo|lo abro|la abro|hago|sigo)\b")
 GREETING = re.compile(r"^(?:hola|buen dia|buenos dias|buenas tardes|buenas noches|buenas)[!.,\s]*$")
 DISCOVERY = re.compile(r"^(?:que puedes hacer|en que me puedes ayudar|que opciones hay|ayuda|que funciones hay)[?.,\s]*$")
-INTRO_WORDS = frozenset((
-    "a abajo aqui asi bien claro con como consulta consultar cual cualquiera cuando de dime donde el en "
-    "encuentras esta estas este esto estos funciona funciones guia guias hay hola la las lo los mas "
-    "abrir desde mostrar navegar necesitarias opciones para paso pasos por puedes puedo que quieres revisar se "
-    "selecciona si siguiente sobre te tienes un una usa ver ves y"
-).split())
+_INTRO_CHARACTERS = re.compile(r"[A-Za-zÁÉÍÓÚÜÑáéíóúüñ .,!¡?¿;]+")
+_INTRO_SENTENCE = re.compile(
+    r"(?:(?:hola|buen dia|buenos dias|buenas tardes|buenas noches|buenas|claro|por supuesto|"
+    r"con gusto|muy bien|perfecto)(?: )?)?"
+    r"(?:"
+    r"(?:puedo|podemos) (?:ayudarte|orientarte|guiarte)(?: (?:hoy|sobre (?:estas|las) funciones"
+    r"(?: disponibles)?|a (?:encontrar|elegir) (?:la|una) (?:funcion|opcion)))?"
+    r"|(?:te (?:puedo|puede) (?:ayudar|orientar)|te (?:ayudo|oriento|guio))(?: hoy)?"
+    r"|(?:puedo (?:mostrar|mostrarte)|te (?:muestro|mostrare)) (?:estas|las|algunas) "
+    r"(?:funciones|opciones|guias)(?: disponibles)?"
+    r"|aqui (?:tienes|estan|van) (?:esta|una|la|estas|las|los) (?:guia|guias|opciones|funciones|pasos)"
+    r"|en que (?:(?:te puedo|puedo) (?:ayudar|orientar)|puedo (?:ayudarte|orientarte))(?: hoy)?"
+    r"|(?:cual|que (?:funcion|opcion|guia)) (?:quieres|te gustaria|necesitas) (?:ver|consultar|revisar)"
+    r"|que te gustaria (?:hacer|consultar)"
+    r")?"
+)
+
+_INTENT_GUIDE_COUNTS = {
+    "descubrir": {0}, "orientar": {1}, "abrir": {1},
+    "aclarar": {2, 3}, "reservar": {0}, "fuera_de_alcance": {0},
+}
 
 
-def _introduction(text: str) -> str:
-    plain = conversational_ai.normalized(text)
-    if re.fullmatch(r"[a-z ¿?¡!.,]+", plain) and set(re.findall(r"[a-z]+", plain)) <= INTRO_WORDS:
-        return text
-    return ""
+def _introduction(text: object, replacement: str) -> str:
+    # Admit conversational sentences whose grammar cannot add instructions or facts.
+    if isinstance(text, str) and 0 < len(text) <= 130 and _INTRO_CHARACTERS.fullmatch(text):
+        segments = [part.strip() for part in re.split(r"[.,!¡?¿;]+", conversational_ai.normalized(text))
+                    if part.strip()]
+        if 1 <= len(segments) <= 3 and all(_INTRO_SENTENCE.fullmatch(part) for part in segments):
+            return text.strip()
+    logger.warning("CU37 Gemini motivo=introduccion_rechazada")
+    return replacement
+
+
+def _selection_rejection(
+    selection: GuideSelection, available: dict[str, Guide], expected: list[str], *,
+    can_book: bool, follow_up: bool, discovery_turn: bool,
+) -> str | None:
+    ids = set(selection.guias)
+    if len(ids) != len(selection.guias) or ids - available.keys():
+        return "ids_rechazados"
+
+    intent = selection.intencion
+    if len(ids) not in _INTENT_GUIDE_COUNTS[intent] or (discovery_turn and intent != "descubrir"):
+        return "intencion_rechazada"
+    if expected and intent in {"descubrir", "aclarar", "fuera_de_alcance"}:
+        return "intencion_rechazada"
+    if intent == "reservar" and (not can_book or follow_up):
+        return "intencion_rechazada"
+    if expected and intent in {"orientar", "abrir"} and selection.guias != expected:
+        return "ids_rechazados"
+    return None
 
 
 def _suggestion(guide: Guide) -> HelpAction:
@@ -140,32 +182,43 @@ def answer(
         "guias": [{"id": entry.guide.id, "titulo": entry.guide.titulo, "terminos": entry.terms}
                   for entry in entries],
     }, GuideSelection)
-    if selection and len(set(selection.guias)) == len(selection.guias) and set(selection.guias) <= available.keys():
-        guides = [available[key] for key in selection.guias]
-        intro = _introduction(selection.introduccion)
+    greeting = bool(GREETING.fullmatch(question))
+    discovery_turn = greeting or bool(DISCOVERY.fullmatch(question))
+    discovery_intro = "¡Hola! Puedo orientarte sobre estas funciones." if greeting else "Puedo orientarte sobre estas funciones."
+    if isinstance(selection, GuideSelection):
         expected = [guide.id for guide in matches]
-        if intro and selection.intencion in {"orientar", "abrir"} and len(guides) == 1:
-            if not expected or selection.guias == expected:
-                return orient(guides[0], opening=follow_up or selection.intencion == "abrir", source="gemini", intro=intro)
-        if selection.intencion == "aclarar" and len(guides) > 1 and not expected:
-            return clarify(guides, "gemini", intro)
-        if intro and selection.intencion == "descubrir" and not guides and not expected:
-            return discover(intro, "gemini")
-        if selection.intencion == "reservar" and can_book and not guides and not follow_up:
-            if not re.search(r"\b(?:no|confirm\w*|mis citas|mi cita|ya tengo)\b", question):
-                if not question.startswith(("como ", "donde ", "que ")):
-                    return HelpResponse(mensaje="Vamos a buscar una consulta.", intencion="reservar",
-                                        acciones=[BOOKING], fuente="gemini", puede_reservar=True)
-            return HelpResponse(mensaje="¿Quieres consultar tus citas o buscar una nueva consulta?",
-                                intencion="aclarar", acciones=[_suggestion(available["mis_citas"]), BOOKING],
-                                fuente="gemini", puede_reservar=True)
-        if selection.intencion == "fuera_de_alcance" and not guides and not expected:
+        rejected = _selection_rejection(selection, available, expected, can_book=can_book,
+                                        follow_up=follow_up, discovery_turn=discovery_turn)
+        if rejected:
+            logger.warning("CU37 Gemini motivo=%s", rejected)
+        else:
+            intent = selection.intencion
+            if intent in {"orientar", "abrir"}:
+                intro = _introduction(selection.introduccion, "Aquí tienes una guía.")
+                return orient(available[selection.guias[0]], opening=follow_up or intent == "abrir",
+                              source="gemini", intro=intro)
+            if intent == "aclarar":
+                intro = _introduction(selection.introduccion, "¿A cuál de estas funciones te refieres?")
+                return clarify([available[key] for key in selection.guias], "gemini", intro)
+            if intent == "descubrir":
+                return discover(_introduction(selection.introduccion, discovery_intro), "gemini")
+            if intent == "reservar":
+                if not re.search(r"\b(?:no|confirm\w*|mis citas|mi cita|ya tengo)\b", question):
+                    if not question.startswith(("como ", "donde ", "que ")):
+                        return HelpResponse(mensaje="Vamos a buscar una consulta.", intencion="reservar",
+                                            acciones=[BOOKING], fuente="gemini", puede_reservar=True)
+                return HelpResponse(mensaje="¿Quieres consultar tus citas o buscar una nueva consulta?",
+                                    intencion="aclarar", acciones=[_suggestion(available["mis_citas"]), BOOKING],
+                                    fuente="gemini", puede_reservar=True)
             return HelpResponse(mensaje="No encuentro una función verificada para esa consulta. ¿Qué pantalla o tarea necesitas?",
                                 intencion="fuera_de_alcance", fuente="gemini", puede_reservar=can_book)
 
-    fallback = "La orientación automática no está disponible."
-    if GREETING.fullmatch(question) or DISCOVERY.fullmatch(question):
-        return discover(f"{fallback} Puedo mostrarte estas funciones.")
+    fallback = (
+        "La orientación automática no está disponible." if selection is None
+        else "Puedo ayudarte con la información verificada del sistema."
+    )
+    if discovery_turn:
+        return discover(f"{fallback} {discovery_intro}")
     if matches:
         response = orient(matches[0], opening=follow_up or question.startswith(("abre ", "abrir ")))
         response.mensaje = f"{fallback} {response.mensaje}"

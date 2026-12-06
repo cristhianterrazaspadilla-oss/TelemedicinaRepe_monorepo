@@ -129,3 +129,42 @@ El parser reconoce «cambia», «cambiar» y «modificar» para los cuatro campo
 - `AssistantPanel.bookingTurn` mantiene las preferencias en CU38, combina una solicitud de acceso con el tema para pasar a CU37 y pide aclaración local si el cambio de intención es ambiguo. «¿Cómo consulto mis documentos?» pausa la reserva y permite retomar el mismo ID. Las respuestas de preferencia no hacen una llamada adicional a CU37.
 - `openBooking` usa la misma lectura al retomar por botón, por texto o al actualizar. Un 404 de lectura o el 409 contractual de conversación terminada descarta el borrador local. `showBooking` indica cómo continuar y muestra **Iniciar otra reserva**. El panel retiene los borradores ante otros errores de lectura. Los conflictos de revisión y propuesta conservan la opción **Actualizar disponibilidad** y la confirmación sigue siendo explícita.
 - Verificación focalizada. Pasaron las 14 pruebas Angular con HTTP simulado. La comprobación directa del parser de CU38, con el adaptador simulado, produjo `modalidad=PRESENCIAL` y `franja=TARDE` sin clínica ni base. Pasaron el build Angular y las validaciones OpenSpec de base y estricta. El build conserva las advertencias de presupuesto. PostgreSQL, Neon y Gemini real quedaron fuera de esta corrección.
+
+
+## Respaldo de orientación de CU37 · 6 de diciembre de 2026
+
+- Rama `fix/respaldo-orientacion-cu37`, desde `f4629955ecd62c743becea85e5987fb3a312ea8e`. La evidencia publicada del PR #3 se conserva en `docs/verificacion-publicada-pr3`.
+- Causa reproducida con el código anterior, Angular disponible y FastAPI local con Gemini real. En «Hola» y «¿Qué puedes hacer?» se observaron `configuracion_presente=True`, `proveedor_respondio=True`, `esquema_valido=True`, `intencion=descubrir`, `ids_autorizados=True` e `introduccion_aceptada=False`. Ambos HTTP 200 devolvieron `fuente=estatica` y el aviso de indisponibilidad. La instrumentación temporal registró únicamente esas etapas y no se incorporó al código.
+- `conversational_ai.select_guides` registra `configuracion_ausente`, `error_proveedor` con código numérico cuando existe, `timeout`, `formato_invalido` e `intencion_rechazada` por valor fuera del esquema. `contextual_help/service.py` registra rechazos de intención, IDs e introducción. No incluye credenciales, contexto, preguntas, introducciones ni respuestas completas.
+- `GuideSelection` recibe la introducción sin convertirla en una condición de validez del resto. `_selection_rejection` comprueba intención, cardinalidad, IDs, contexto y autorización. `_introduction` admite saludos y fórmulas breves sin instrucciones. Si otra frase queda fuera, la respuesta usa una introducción local y conserva `fuente=gemini` y las acciones verificadas. Los fallos de configuración, red o proveedor conservan el aviso de indisponibilidad. El formato o una selección rechazados muestran un aviso de ayuda verificada.
+- Pasaron 55 pruebas focalizadas con proveedor simulado, incluida la comprobación HTTP de aislamiento con PostgreSQL local. Cubren introducciones naturales, sustitución de contenido no permitido, errores 429/503, timeout, formato, intención e IDs. OpenSpec doctor reconoció la raíz. Pasaron la validación estricta del cambio y las 13 especificaciones base con advertencias previas.
+- En FastAPI local, la prueba separada con Gemini real `gemini-3.5-flash-lite` devolvió HTTP 200 y `fuente=gemini` para saludo, descubrimiento, orientación de laboratorio y seguimiento con el mismo contexto. El seguimiento devolvió `abrir` para `resultados_laboratorio`. El registro capturó una introducción sustituida y ninguno de los cuatro turnos mostró el aviso de indisponibilidad. Angular respondió HTTP 200 en `/login`; queda pendiente el recorrido visual esta ronda. El conector de pestañas no expuso el host y la revisión automática bloqueó la captura del selector de Chrome por mostrar perfiles ajenos a la prueba.
+- La base local ficticia `chat_visual` escucha exclusivamente en `127.0.0.1:55443`. FastAPI se inicia con `--lifespan off`, almacenamiento local, entrega externa y trabajos apagados. Neon quedó fuera del recorrido. Se desactivó la vista previa de Vercel solo para la rama del PR borrador.
+
+### Prueba manual local
+
+Abre `http://127.0.0.1:4217/login` en una pestaña dedicada. Usa el médico del perfil ficticio local `medico.chat@telemedicina.com` con la contraseña de fixture `medico123`. Desde **Asistente**, envía «Hola», «¿Qué puedes hacer?», «¿Cómo consulto los resultados de laboratorio?» y «¿y cómo entro?», en ese orden. Las dos primeras ofrecen funciones del rol. La consulta muestra la guía y el seguimiento permite abrir Resultados de Laboratorio desde el botón del chat.
+
+Si los servidores siguen activos, basta abrir esa URL. Si se detuvieron, inicia el clúster local reutilizado solo si el puerto 55443 está libre.
+
+```powershell
+$pgData = Join-Path $env:TEMP 'cu37-cu38-chat-b163ebace2\data'
+& 'C:\Program Files\PostgreSQL\17\bin\pg_ctl.exe' start -D $pgData -o '-h 127.0.0.1 -p 55443' -w
+```
+
+Desde `backend_Telemedicina`, conserva el modelo y la clave en el `.env` existente. Inicia FastAPI con estas anulaciones locales.
+
+```powershell
+$env:DATABASE_URL = 'postgresql://postgres@127.0.0.1:55443/chat_visual'
+$env:OUTBOX_ENTREGA_ACTIVA = 'false'
+$env:OUTBOX_WORKER_ACTIVO = 'false'
+$env:SUBSCRIPTION_CYCLE_WORKER_ENABLED = 'false'
+$env:BILLING_CU36_WORKER_ENABLED = 'false'
+$env:EMAIL_ENABLED = 'false'
+$env:SMS_PROVIDER = 'console'
+$env:STORAGE_BACKEND = 'local'
+$env:STORAGE_LOCAL_DIR = Join-Path $env:TEMP 'cu37-cu38-chat-b163ebace2\storage'
+& 'C:\Users\hp\Desktop\si2G3monorepo\backend_Telemedicina\.venv\Scripts\python.exe' -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --lifespan off
+```
+
+En otra terminal, desde `frontend_Telemedicina`, ejecuta `npm.cmd start -- --host 127.0.0.1 --port 4217`.

@@ -54,4 +54,4 @@ class GuideSelection(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     intencion: HelpIntent
     guias: list[str] = Field(max_length=3)
-    introduccion: str = Field(max_length=130)
+    introduccion: object = Field(default_factory=lambda: None, json_schema_extra={"type": "string", "maxLength": 130})

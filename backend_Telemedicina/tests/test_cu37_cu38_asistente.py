@@ -284,6 +284,7 @@ def demo(postgres, monkeypatch):
     monkeypatch.setattr(settings, "OUTBOX_ENTREGA_ACTIVA", False)
     monkeypatch.setattr(settings, "OUTBOX_WORKER_ACTIVO", False)
     monkeypatch.setattr(conversational_ai, "_generate", lambda *_: None)
+    monkeypatch.setattr(conversational_ai, "select_guides", lambda *_: None)
     day = service.local_now().date() + timedelta(days=3)
     password = hash_password("paciente123")
     suffix = uuid4().hex[:8]

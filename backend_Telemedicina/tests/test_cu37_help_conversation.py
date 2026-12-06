@@ -1,8 +1,13 @@
+import json
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
+from google.genai import errors as genai_errors
+from httpx import ReadTimeout
 from jose import jwt
+from pydantic import SecretStr
 
 from app.core import conversational_ai
 from app.modules.communications.contextual_help import context
@@ -84,17 +89,23 @@ def test_ambiguous_follow_up_and_static_fallback(monkeypatch):
     assert denied.value.status_code == 403
 
 
-def test_model_cannot_return_extra_action_or_unverified_prose(monkeypatch):
+def test_model_cannot_return_extra_action_or_unverified_prose(monkeypatch, caplog):
     class Response:
         text = '{"intencion":"abrir","guias":["reportes"],"introduccion":"Claro.","url":"https://example.test"}'
 
-    monkeypatch.setattr(conversational_ai, "_generate", lambda *_: Response())
+    monkeypatch.setattr(conversational_ai.settings, "GEMINI_API_KEY", SecretStr("clave-ficticia"))
+    monkeypatch.setattr(conversational_ai, "_request", lambda *_: Response())
     query = HelpRequest(pantalla="inicio", mensaje="reportes")
     result = answer(query, "admin", set())
     assert result.fuente == "estatica"
     assert [action.id for action in result.acciones] == ["reportes"]
     Response.text = '{"intencion":"orientar","guias":["reportes"],"introduccion":"Ingresa al módulo de bancos."}'
-    assert answer(query, "admin", set()).fuente == "estatica"
+    result = answer(query, "admin", set())
+    assert result.fuente == "gemini"
+    assert result.intencion == "orientar"
+    assert "bancos" not in result.mensaje
+    assert [action.id for action in result.acciones] == ["reportes"]
+    assert "motivo=introduccion_rechazada" in caplog.text
 
 
 def test_provider_gets_reduced_operational_text(monkeypatch):
@@ -119,3 +130,101 @@ def test_booking_intent_is_eligible_and_confirmation_is_not_a_help_action(monkey
     assert not answer(request, "admin", set()).acciones
     confirmation = request.model_copy(update={"mensaje": "Confirma la reserva"})
     assert answer(confirmation, "paciente", set(), can_book=True).intencion != "reservar"
+
+
+@pytest.mark.parametrize("introduction", [
+    "Hola, puedo ayudarte",
+    "¡Hola! ¿En qué puedo ayudarte hoy?",
+    "Buenas tardes. Puedo orientarte sobre las funciones disponibles.",
+    "Por supuesto, te muestro las opciones disponibles.",
+    "Con gusto, te puedo ayudar.",
+    "Puedo ayudarte a encontrar la función.",
+])
+def test_accepts_natural_introductions(monkeypatch, introduction):
+    monkeypatch.setattr(conversational_ai, "select_guides", lambda *_: GuideSelection(
+        intencion="descubrir", guias=[], introduccion=introduction,
+    ))
+    response = answer(HelpRequest(pantalla="inicio", mensaje="Hola"), "admin", set())
+    assert response.mensaje == introduction
+    assert response.fuente == "gemini"
+    assert [action.id for action in response.acciones] == ["reportes", "pacientes_panel", "documentos_panel"]
+
+
+@pytest.mark.parametrize("introduction", [
+    None, 42, {"texto": "Hola"}, "x" * 131, "Hola.\nPuedo ayudarte.",
+    "Puedo ayudarte en ejemplo.test", "Confirma la reserva.", "Hola, toma paracetamol.",
+    "Hola. Tu clave es secreta.", "Hola. Tendrás acceso a historias clínicas.",
+    "Hola [pulsa aquí](https://example.test).",
+])
+def test_replaces_only_the_introduction_of_a_valid_selection(monkeypatch, caplog, introduction):
+    monkeypatch.setattr(conversational_ai.settings, "GEMINI_API_KEY", SecretStr("clave-ficticia"))
+    data = {"intencion": "descubrir", "guias": []}
+    if introduction is not None:
+        data["introduccion"] = introduction
+    monkeypatch.setattr(conversational_ai, "_request", lambda *_: SimpleNamespace(text=json.dumps(data)))
+    response = answer(HelpRequest(pantalla="inicio", mensaje="¿Qué puedes hacer?"), "admin", set())
+    assert response.fuente == "gemini"
+    assert response.intencion == "descubrir"
+    assert response.mensaje == "Puedo orientarte sobre estas funciones."
+    assert [action.id for action in response.acciones] == ["reportes", "pacientes_panel", "documentos_panel"]
+    assert "motivo=introduccion_rechazada" in caplog.text
+    assert "paracetamol" not in caplog.text
+    assert "clave-ficticia" not in caplog.text
+
+
+@pytest.mark.parametrize("field", ["AI_HELP_MODEL", "GEMINI_API_KEY"])
+def test_diagnoses_missing_configuration_without_a_request(monkeypatch, caplog, field):
+    monkeypatch.setattr(conversational_ai.settings, "GEMINI_API_KEY", SecretStr("clave-ficticia"))
+    monkeypatch.setattr(conversational_ai.settings, "AI_HELP_MODEL", "modelo-ficticio")
+    monkeypatch.setattr(conversational_ai.settings, field, SecretStr(" ") if field == "GEMINI_API_KEY" else " ")
+    monkeypatch.setattr(conversational_ai, "_request", lambda *_: pytest.fail("Llamada inesperada"))
+    response = answer(HelpRequest(pantalla="inicio", mensaje="Hola"), "admin", set())
+    assert response.fuente == "estatica"
+    assert "no está disponible" in response.mensaje
+    assert "motivo=configuracion_ausente" in caplog.text
+    assert "clave-ficticia" not in caplog.text
+
+
+@pytest.mark.parametrize(("error", "reason"), [
+    (ReadTimeout("detalle-ficticio"), "timeout"),
+    (genai_errors.ClientError(429, {"error": {"message": "detalle-ficticio"}}), "error_proveedor codigo=429"),
+    (genai_errors.ServerError(503, {"error": {"message": "detalle-ficticio"}}), "error_proveedor codigo=503"),
+    (genai_errors.ServerError(504, {"error": {"message": "detalle-ficticio"}}), "timeout codigo=504"),
+])
+def test_provider_failures_remain_visible_and_sanitized(monkeypatch, caplog, error, reason):
+    monkeypatch.setattr(conversational_ai.settings, "GEMINI_API_KEY", SecretStr("clave-ficticia"))
+
+    def fail(*_):
+        raise error
+
+    monkeypatch.setattr(conversational_ai, "_request", fail)
+    response = answer(HelpRequest(pantalla="reportes", mensaje="¿Cómo genero un reporte?"), "admin", set())
+    assert response.fuente == "estatica"
+    assert "no está disponible" in response.mensaje
+    assert [action.id for action in response.acciones] == ["reportes"]
+    assert "motivo=" + reason in caplog.text
+    assert "detalle-ficticio" not in caplog.text
+    assert "clave-ficticia" not in caplog.text
+    assert "¿Cómo genero un reporte?" not in caplog.text
+
+
+@pytest.mark.parametrize(("payload", "reason"), [
+    ("{contenido no JSON}", "formato_invalido"),
+    ('{"intencion":"confirmar","guias":[]}', "intencion_rechazada"),
+    ('{"intencion":"abrir","guias":[]}', "intencion_rechazada"),
+    ('{"intencion":"reservar","guias":[]}', "intencion_rechazada"),
+    ('{"intencion":"abrir","guias":["mis_citas"]}', "ids_rechazados"),
+    ('{"intencion":"abrir","guias":["https://example.test"]}', "ids_rechazados"),
+    ('{"intencion":"abrir","guias":["reportes","reportes"]}', "ids_rechazados"),
+    ('{"intencion":"abrir","guias":["pacientes_panel"]}', "ids_rechazados"),
+])
+def test_rejected_selection_logs_the_stage_without_exposing_provider_payload(monkeypatch, caplog, payload, reason):
+    monkeypatch.setattr(conversational_ai.settings, "GEMINI_API_KEY", SecretStr("clave-ficticia"))
+    monkeypatch.setattr(conversational_ai, "_request", lambda *_: SimpleNamespace(text=payload))
+    response = answer(HelpRequest(pantalla="reportes", mensaje="¿Cómo genero un reporte?"), "admin", set())
+    assert response.fuente == "estatica"
+    assert "no está disponible" not in response.mensaje
+    assert [action.id for action in response.acciones] == ["reportes"]
+    assert "motivo=" + reason in caplog.text
+    assert payload not in caplog.text
+    assert "introduccion_rechazada" not in caplog.text

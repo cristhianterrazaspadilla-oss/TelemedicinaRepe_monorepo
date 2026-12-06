@@ -55,7 +55,7 @@ export interface HelpReply {
   guias: Guide[];
   registros?: HelpRecord[];
   fuente: 'estatica' | 'gemini';
-  intencion: 'descubrir' | 'orientar' | 'abrir' | 'aclarar' | 'reservar' | 'fuera_de_alcance' | 'consultar';
+  intencion: 'bienvenida' | 'saludar' | 'descubrir' | 'orientar' | 'abrir' | 'aclarar' | 'reservar' | 'fuera_de_alcance' | 'consultar';
   acciones: HelpAction[];
   tiene_mas: boolean;
   puede_reservar: boolean;

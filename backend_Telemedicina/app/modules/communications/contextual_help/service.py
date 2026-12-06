@@ -35,7 +35,10 @@ BOOKING_REQUEST = re.compile(
 CURRENT_SCREEN = re.compile(r"\b(?:esta pantalla|esta seccion|este apartado|que puedo hacer aqui|como empiezo aqui|para que sirve aqui|soy nuevo.*aqui)\b")
 COMPARISON = re.compile(r"\b(?:diferencia(?:s)?|distingue|compara|comparar)\b")
 FOLLOW_UP = re.compile(r"^(?:y\s+)?(?:como|donde)\s+(?:entro|accedo|llego|lo veo|la veo|lo abro|la abro|hago|sigo)\b")
-GREETING = re.compile(r"^(?:hola|buen dia|buenos dias|buenas tardes|buenas noches|buenas)[!.,\s]*$")
+GREETING_PREFIX = re.compile(
+    r"^(?:(?:hola(?: asistente)?|buen dia|buenos dias|buenas tardes|buenas noches|buenas|que tal|como estas)"
+    r"(?=$|[\s,.;:!?¡¿])[\s,.;:!?¡¿]*)+"
+)
 DISCOVERY = re.compile(r"^(?:que puedes hacer|en que me puedes ayudar|que opciones hay|ayuda|que funciones hay)[?.,\s]*$")
 _INTRO_CHARACTERS = re.compile(r"[A-Za-zÁÉÍÓÚÜÑáéíóúüñ .,!¡?¿;]+")
 _INTRO_SENTENCE = re.compile(
@@ -73,7 +76,7 @@ def _introduction(text: object, replacement: str) -> str:
 
 def _selection_rejection(
     selection: GuideSelection, available: dict[str, Guide], expected: list[str], *,
-    can_book: bool, follow_up: bool, discovery_turn: bool,
+    can_book: bool, follow_up: bool,
     read_operations: set[Operation], accepts_query: bool,
 ) -> str | None:
     ids = set(selection.guias)
@@ -87,7 +90,7 @@ def _selection_rejection(
         return None if selection.consulta.operacion in read_operations else "consulta_rechazada"
     if selection.consulta is not None:
         return "intencion_rechazada"
-    if len(ids) not in _INTENT_GUIDE_COUNTS[intent] or (discovery_turn and intent != "descubrir"):
+    if len(ids) not in _INTENT_GUIDE_COUNTS[intent]:
         return "intencion_rechazada"
     if expected and intent in {"descubrir", "aclarar", "fuera_de_alcance"}:
         return "intencion_rechazada"
@@ -136,10 +139,27 @@ def answer(
 
     can_book = role == "paciente" and can_book
     prior = [available[key] for key in previous_topics if key in available]
-    discovery = _discovery(available, role, request.pantalla, can_book, request.pagina)
 
-    def discover(message: str, source="estatica"):
-        guides, actions, more = discovery
+    def discover(source="estatica"):
+        page = request.pagina or 0
+        guides, actions, more = _discovery(available, role, request.pantalla, can_book, page)
+        message = "También puedo orientarte sobre estas funciones."
+        if page == 0:
+            message = "Puedo explicarte cómo usar las funciones de tu panel."
+            if guides:
+                message = f"Puedo explicarte cómo usar las funciones de tu panel, como {guides[0].titulo}."
+            labels = {
+                "citas": "tus citas" if role in {"medico", "paciente"} else "las citas de tu clínica",
+                "agenda": "tu agenda por fecha",
+                "documentos": "los documentos disponibles para tu sesión",
+                "espera": "la lista de espera",
+            }
+            reads = [labels[key] for key in operations]
+            if reads:
+                description = " y ".join((", ".join(reads[:-1]), reads[-1])) if len(reads) > 1 else reads[0]
+                message += f" Puedo consultar {description}."
+            if can_book:
+                message += " También puedo ayudarte a preparar una reserva."
         return HelpResponse(mensaje=message, intencion="descubrir", guias=guides, acciones=actions,
                             tiene_mas=more, fuente=source, puede_reservar=can_book)
 
@@ -157,9 +177,8 @@ def answer(
             instruction = (guide.pasos[0] if guide.destino == "inicio" else
                            f"Usa el botón para abrir {guide.titulo}.")
         elif request.pantalla == guide.id:
-            instruction = guide.proposito
-            if len(guide.pasos) > 1:
-                instruction += f" {guide.pasos[1]}"
+            step = guide.pasos[1] if len(guide.pasos) > 1 else guide.pasos[0]
+            instruction = f"{guide.proposito} {step}"
         else:
             instruction = f"{guide.proposito} {guide.pasos[0]}"
         return HelpResponse(
@@ -173,19 +192,32 @@ def answer(
             known = any(entry.guide.id == request.tema for entry in CATALOG)
             raise HTTPException(403 if known else 422, "Tema fuera del contexto autorizado")
         return orient(available[request.tema])
+    if request.pagina is not None:
+        return discover()
     if not request.mensaje:
-        return discover("¿En qué te puedo orientar?" if not request.pagina else "También puedes consultar estas funciones.")
+        return HelpResponse(mensaje="¿En qué te puedo ayudar?", intencion="bienvenida", puede_reservar=can_book)
 
     question = conversational_ai.normalized(request.mensaje).strip(" ¿?¡!")
     if SENSITIVE.search(question) or "\n" in question or len(question) > 240:
-        return discover("Describe la función que buscas sin incluir datos personales o clínicos.")
+        return HelpResponse(mensaje="Describe la función que buscas sin incluir datos personales o clínicos.",
+                            intencion="aclarar", puede_reservar=can_book)
+    greeting = GREETING_PREFIX.match(question)
+    if greeting:
+        question = question[greeting.end():]
+        if not question:
+            return HelpResponse(mensaje="¡Hola! ¿En qué puedo ayudarte hoy?", intencion="saludar", puede_reservar=can_book)
+    if DISCOVERY.fullmatch(question):
+        return discover()
     if request.pantalla == "resultados_laboratorio" and question.rstrip(" .") in {"mediciones", "evolucion"}:
         question = question.rstrip(" .") + " de laboratorio"
 
     if CURRENT_SCREEN.search(question):
         if request.pantalla in available:
             return orient(available[request.pantalla])
-        return discover(PURPOSES["inicio"])
+        return HelpResponse(
+            mensaje=f'{PURPOSES["inicio"]} Empieza por uno de los accesos de la portada o pulsa Ayuda.',
+            intencion="orientar", puede_reservar=can_book,
+        )
 
     matches = [available[entry.guide.id] for entry in entries
                if any(conversational_ai.contains_phrase(question, term) for term in entry.terms)]
@@ -239,17 +271,14 @@ def answer(
         "guias": [{"id": entry.guide.id, "titulo": entry.guide.titulo, "terminos": entry.terms}
                   for entry in entries],
     }, GuideSelection)
-    greeting = bool(GREETING.fullmatch(question))
-    discovery_turn = greeting or bool(DISCOVERY.fullmatch(question))
-    discovery_intro = "¡Hola! Puedo orientarte sobre estas funciones." if greeting else "Puedo orientarte sobre estas funciones."
     rejected = None
     candidate = None
     if isinstance(selection, GuideSelection):
-        accepts_query = bool(operations and not discovery_turn and allows_query(question)
+        accepts_query = bool(operations and allows_query(question)
                              and (previous_query or not query_fragment(question)))
         rejected = _selection_rejection(
             selection, available, [guide.id for guide in matches],
-            can_book=can_book, follow_up=follow_up, discovery_turn=discovery_turn,
+            can_book=can_book, follow_up=follow_up,
             read_operations=set(operations), accepts_query=accepts_query,
         )
         if not rejected and selection.intencion == "consultar":
@@ -281,7 +310,7 @@ def answer(
             intro = _introduction(selection.introduccion, "¿A cuál de estas funciones te refieres?")
             return clarify([available[key] for key in selection.guias], "gemini", intro)
         if intent == "descubrir":
-            return discover(_introduction(selection.introduccion, discovery_intro), "gemini")
+            return discover("gemini")
         if intent == "reservar":
             if not re.search(r"\b(?:no|confirm\w*|mis citas|mi cita|ya tengo)\b", question):
                 if not question.startswith(("como ", "donde ", "que ")):
@@ -297,8 +326,6 @@ def answer(
         "La orientación automática no está disponible." if selection is None
         else "Puedo ayudarte con la información verificada del sistema."
     )
-    if discovery_turn:
-        return discover(f"{fallback} {discovery_intro}")
     if matches:
         response = orient(matches[0], opening=follow_up or question.startswith(("abre ", "abrir ")))
         response.mensaje = f"{fallback} {response.mensaje}"

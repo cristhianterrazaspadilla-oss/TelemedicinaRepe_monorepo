@@ -94,9 +94,9 @@ export class AssistantPanel {
   }
 
   protected showHelp(): void {
-    if (this.busy() || this.mode() === 'help') return;
-    this.pauseBooking();
-    if (!this.history().some((item) => item.help)) this.help({});
+    if (this.busy()) return;
+    if (this.mode() === 'booking') this.pauseBooking();
+    this.help({ pagina: 0 });
   }
 
   private pauseBooking(): void {
@@ -131,24 +131,30 @@ export class AssistantPanel {
           return;
         case 'help':
           this.pauseBooking();
+          break;
+        case 'greet':
+          break;
       }
     }
     this.help({ mensaje: text });
   }
 
-  private bookingTurn(text: string): 'booking' | 'help' | 'clarify' {
-    const phrase = text.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '')
+  private bookingTurn(text: string): 'booking' | 'help' | 'clarify' | 'greet' {
+    const normalized = text.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '')
       .replace(/[¿?¡!.,;:]+/g, ' ').trim();
-    if (/^(?:ayuda|(?:volver|vuelve|volvamos) a (?:la )?ayuda|(?:quiero|necesito) ayuda|que puedes hacer)$/.test(phrase)) {
+    const phrase = normalized.replace(/^(?:(?:hola(?: asistente)?|buen dia|buenos dias|buenas tardes|buenas noches|buenas|que tal|como estas)(?:\s+|$))+/, '');
+    if (normalized && !phrase) return 'greet';
+    if (/^(?:ayuda|(?:volver|vuelve|volvamos) a (?:la )?ayuda|(?:quiero|necesito) ayuda|que puedes hacer)$/.test(phrase) ||
+        /\b(?:como empiezo aqui|para que sirve esta pantalla|que puedo hacer aqui)\b/.test(phrase)) {
       return 'help';
     }
     const namesAnotherFeature = /\b(?:mis(?: \w+){0,3} citas|documentos|buscar especialistas)\b/.test(phrase);
-    if (!namesAnotherFeature) return 'booking';
+    const asksForRecords = /^(?:que|cuales|cuantas|tengo|dame|muestrame)\b/.test(phrase) &&
+      /\b(?:documentos|citas)\b/.test(phrase);
+    if (!namesAnotherFeature && !asksForRecords) return 'booking';
 
     const asksForAccess = /^(?:(?:y\s+)?(?:como|donde)\s+(?:puedo\s+)?|(?:quiero|necesito)\s+)?(?:consultar|consulto|consulta|ver|veo|abrir|abro|abre|entrar|entro|encontrar|encuentro|acceder|accedo|buscar|busco)\b/.test(phrase);
     const statesPreference = /\b(?:que sea|prefiero|mejor|cambia(?:r)?|modifica(?:r)?)\b/.test(phrase);
-    const asksForRecords = /^(?:que|cuales|cuantas|tengo|dame|muestrame)\b/.test(phrase) &&
-      /\b(?:documentos|citas)\b/.test(phrase);
     if ((asksForAccess || asksForRecords) && !statesPreference) return 'help';
     if (statesPreference && !asksForAccess) return 'booking';
     return 'clarify';

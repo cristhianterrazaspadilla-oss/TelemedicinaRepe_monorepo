@@ -91,6 +91,6 @@ def _reply(request, role, permissions, scope, *, active_doctor=False, can_book=F
         result.contexto = sign_topics((topic,), scope, result._query)
     elif scope[1] and result.intencion in {"orientar", "abrir", "aclarar"} and result.guias:
         result.contexto = sign_topics(tuple(guide.id for guide in result.guias), scope)
-    elif scope[1] and result.intencion == "descubrir" and previous:
+    elif scope[1] and result.intencion in {"bienvenida", "saludar", "descubrir"} and previous:
         result.contexto = request.contexto
     return result

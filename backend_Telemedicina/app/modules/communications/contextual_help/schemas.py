@@ -4,7 +4,8 @@ from typing import Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
 
-HelpIntent = Literal["descubrir", "orientar", "abrir", "aclarar", "reservar", "fuera_de_alcance", "consultar"]
+GuideIntent = Literal["descubrir", "orientar", "abrir", "aclarar", "reservar", "fuera_de_alcance", "consultar"]
+HelpIntent = GuideIntent | Literal["bienvenida", "saludar"]
 ActionType = Literal["orientar", "abrir", "reservar"]
 
 
@@ -13,12 +14,12 @@ class HelpRequest(BaseModel):
     pantalla: str = Field(min_length=1, max_length=45)
     mensaje: str = Field(default="", max_length=500)
     tema: str | None = Field(default=None, min_length=1, max_length=45)
-    pagina: int = Field(default=0, ge=0, le=20)
+    pagina: int | None = Field(default=None, ge=0, le=20)
     contexto: str | None = Field(default=None, max_length=1500)
 
     @model_validator(mode="after")
     def one_selector(self) -> Self:
-        if (self.tema and self.mensaje) or (self.pagina and (self.tema or self.mensaje)):
+        if (self.tema and self.mensaje) or (self.pagina is not None and (self.tema or self.mensaje)):
             raise ValueError("Envía un mensaje, un tema o una página")
         return self
 
@@ -97,7 +98,7 @@ class HelpResponse(BaseModel):
 
 class GuideSelection(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    intencion: HelpIntent
+    intencion: GuideIntent
     guias: list[str] = Field(max_length=3)
     consulta: QuerySelection | None = None
     introduccion: object = Field(default_factory=lambda: None, json_schema_extra={"type": "string", "maxLength": 130})

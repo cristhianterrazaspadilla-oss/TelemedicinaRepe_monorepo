@@ -248,3 +248,34 @@ def test_full_read_after_paging_words_does_not_reuse_unrelated_context(actors, m
     resolved = turn(actors, user, "Confirmadas", first["contexto"])
     assert resolved["acciones"][0]["id"] == "mis_citas"
     assert [record["estado"] for record in resolved["registros"]] == ["CONFIRMADA"]
+
+
+@pytest.mark.parametrize("gemini_available", [True, False])
+def test_greeting_with_question_and_signed_context(actors, monkeypatch, gemini_available):
+    def provider(payload, _schema):
+        assert payload["consulta"] == "que citas tengo manana"
+        if gemini_available:
+            return GuideSelection(intencion="consultar", guias=[], consulta=QuerySelection(operacion="citas"))
+        return None
+
+    monkeypatch.setattr(conversational_ai, "select_guides", provider)
+    user = "anapaciente1"
+    first = turn(actors, user, "Hola, ¿qué citas tengo mañana?")
+    assert first["intencion"] == "consultar" and first["contexto"]
+    assert first["fuente"] == ("gemini" if gemini_available else "estatica")
+    assert [record["hora"] for record in first["registros"]] == ["09:00", "10:00"]
+    greeting = turn(actors, user, "Buenas tardes", first["contexto"])
+    assert greeting["intencion"] == "saludar" and greeting["contexto"] == first["contexto"]
+    assert not greeting["acciones"] and not greeting["guias"] and not greeting["tiene_mas"]
+    options = turn(actors, user, "¿Qué puedes hacer?", greeting["contexto"])
+    assert "Puedo consultar tus citas" in options["mensaje"] and options["tiene_mas"]
+    assert options["contexto"] == first["contexto"]
+    listing = turn(actors, user, "¿Y cómo entro?", options["contexto"])
+    assert listing["acciones"][0]["filtros"] == first["acciones"][0]["filtros"]
+
+
+def test_new_user_gets_a_first_step_for_the_current_screen(actors):
+    reply = turn(actors, "anapaciente1", "Soy nuevo, ¿cómo empiezo aquí?", screen="mis_citas")
+    assert reply["intencion"] == "orientar"
+    assert "Mis citas reúne las citas vinculadas a tu ficha" in reply["mensaje"]
+    assert "pestaña Próximas" in reply["mensaje"]

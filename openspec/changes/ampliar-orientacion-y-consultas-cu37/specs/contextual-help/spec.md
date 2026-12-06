@@ -8,6 +8,23 @@ The system SHALL explain the purpose and documented actions of authorized screen
 - **WHEN** an authenticated user asks what the current screen does
 - **THEN** the response explains its purpose before presenting its actions
 
+### Requirement: Separate greetings from capability discovery
+
+The system SHALL distinguish panel welcome, social greeting, capability discovery and substantive help requests. It SHALL preserve the valid query context and any booking while handling a greeting.
+
+#### Scenario: Opening the panel or greeting
+- **WHEN** an actor opens the assistant or sends a standalone greeting
+- **THEN** the response is brief and contains no catalog actions or pagination
+- **AND** explicit Help and permitted Booking controls stay available
+
+#### Scenario: Asking what the assistant can do
+- **WHEN** an actor asks about capabilities or selects Help
+- **THEN** the response summarizes the capabilities authorized in that session and offers authorized suggestions
+
+#### Scenario: A greeting precedes a request
+- **WHEN** an actor greets and asks a concrete question in the same turn
+- **THEN** the assistant answers the question using its normal rules
+
 ### Requirement: Bounded authorized reads
 
 The system SHALL offer bounded read operations for appointments, the doctor's daily agenda, permitted document metadata and waitlist. It SHALL validate authorization on every turn and keep results outside the model prompt.

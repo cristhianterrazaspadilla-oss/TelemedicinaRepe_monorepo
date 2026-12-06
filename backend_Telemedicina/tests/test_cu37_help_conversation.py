@@ -26,19 +26,42 @@ READ = {"lab_results:read", "documents:read:lab_results"}
     ("recepcion", set(), False, ["consultas", "agenda", "pacientes_panel"]),
     ("global", set(), False, ["panel_global", "clinicas", "solicitudes"]),
 ])
-def test_greeting_and_discovery(monkeypatch, role, permissions, eligible, expected):
-    monkeypatch.setattr(conversational_ai, "select_guides", lambda *_: GuideSelection(
-        intencion="descubrir", guias=[], introduccion="Hola. Puedo mostrar estas opciones.",
-    ))
-    for question in ("Hola", "¿Qué puedes hacer?"):
-        reply = answer(HelpRequest(pantalla="inicio", mensaje=question), role, permissions, can_book=eligible)
-        assert reply.mensaje.startswith("Hola")
-        assert reply.fuente == "gemini"
+def test_explicit_discovery_is_authorized_and_paginated(monkeypatch, role, permissions, eligible, expected):
+    monkeypatch.setattr(conversational_ai, "select_guides", lambda *_: pytest.fail("Descubrimiento explícito"))
+    for options in ({"mensaje": "¿Qué puedes hacer?"}, {"pagina": 0}):
+        reply = answer(HelpRequest(pantalla="inicio", **options), role, permissions, can_book=eligible)
+        assert reply.intencion == "descubrir"
+        assert reply.mensaje.startswith("Puedo explicarte cómo usar")
+        assert reply.fuente == "estatica"
         assert [action.id for action in reply.acciones] == expected
-    if reply.tiene_mas:
-        more = answer(HelpRequest(pantalla="inicio", pagina=1), role, permissions, can_book=eligible)
-        assert 0 < len(more.acciones) <= 3
-        assert set(expected).isdisjoint(action.id for action in more.acciones)
+        assert ("preparar una reserva" in reply.mensaje) == eligible
+        assert reply.tiene_mas
+    more = answer(HelpRequest(pantalla="inicio", pagina=1), role, permissions, can_book=eligible)
+    assert 0 < len(more.acciones) <= 3
+    assert set(expected).isdisjoint(action.id for action in more.acciones)
+
+
+@pytest.mark.parametrize(("message", "intent"), [
+    ("", "bienvenida"), ("Hola", "saludar"), ("¡Hola, buenos días!", "saludar"), ("¿Qué tal?", "saludar"),
+])
+def test_social_replies_have_no_catalog_or_provider_request(monkeypatch, message, intent):
+    monkeypatch.setattr(conversational_ai, "select_guides", lambda *_: pytest.fail("Respuesta social local"))
+    reply = answer(HelpRequest(pantalla="inicio", mensaje=message), "paciente", set(), can_book=True)
+    assert reply.intencion == intent and reply.puede_reservar
+    assert reply.fuente == "estatica"
+    assert not reply.guias and not reply.acciones and not reply.tiene_mas
+    assert "ayudar" in reply.mensaje
+
+
+def test_semantic_discovery_uses_capabilities_instead_of_the_model_greeting(monkeypatch):
+    monkeypatch.setattr(conversational_ai, "select_guides", lambda *_: GuideSelection(
+        intencion="descubrir", guias=[], introduccion="Hola, puedo ayudarte.",
+    ))
+    reply = answer(HelpRequest(pantalla="inicio", mensaje="Cuéntame qué cosas haces para mí"), "admin", set())
+    assert reply.intencion == "descubrir" and reply.fuente == "gemini"
+    assert "Puedo explicarte" in reply.mensaje and "Reportes" in reply.mensaje
+    assert "Hola" not in reply.mensaje
+    assert "reportes" in [action.id for action in reply.acciones]
 
 
 def test_contextual_reference_and_permissions(monkeypatch):
@@ -55,7 +78,9 @@ def test_contextual_reference_and_permissions(monkeypatch):
     first = _reply(query, "medico", READ, scope)
     assert first.fuente == "gemini"
     assert "Abre Resultados de Laboratorio" in first.mensaje
-    follow = HelpRequest(pantalla="inicio", mensaje="¿Y cómo entro?", contexto=first.contexto)
+    greeting = _reply(HelpRequest(pantalla="inicio", mensaje="Hola", contexto=first.contexto), "medico", READ, scope)
+    assert greeting.contexto == first.contexto and len(calls) == 1
+    follow = HelpRequest(pantalla="inicio", mensaje="¿Y cómo entro?", contexto=greeting.contexto)
     second = _reply(follow, "medico", READ, scope)
     assert calls[-1]["temas_previos"] == ["resultados_laboratorio"]
     assert "informes" not in calls[-1]["consulta"]
@@ -142,12 +167,12 @@ def test_booking_intent_is_eligible_and_confirmation_is_not_a_help_action(monkey
 ])
 def test_accepts_natural_introductions(monkeypatch, introduction):
     monkeypatch.setattr(conversational_ai, "select_guides", lambda *_: GuideSelection(
-        intencion="descubrir", guias=[], introduccion=introduction,
+        intencion="orientar", guias=["reportes"], introduccion=introduction,
     ))
-    response = answer(HelpRequest(pantalla="inicio", mensaje="Hola"), "admin", set())
-    assert response.mensaje == introduction
+    response = answer(HelpRequest(pantalla="inicio", mensaje="¿Cómo genero un reporte?"), "admin", set())
+    assert response.mensaje.startswith(introduction + " ")
     assert response.fuente == "gemini"
-    assert [action.id for action in response.acciones] == ["reportes", "pacientes_panel", "documentos_panel"]
+    assert [action.id for action in response.acciones] == ["reportes"]
 
 
 @pytest.mark.parametrize("introduction", [
@@ -158,15 +183,15 @@ def test_accepts_natural_introductions(monkeypatch, introduction):
 ])
 def test_replaces_only_the_introduction_of_a_valid_selection(monkeypatch, caplog, introduction):
     monkeypatch.setattr(conversational_ai.settings, "GEMINI_API_KEY", SecretStr("clave-ficticia"))
-    data = {"intencion": "descubrir", "guias": []}
+    data = {"intencion": "orientar", "guias": ["reportes"]}
     if introduction is not None:
         data["introduccion"] = introduction
     monkeypatch.setattr(conversational_ai, "_request", lambda *_: SimpleNamespace(text=json.dumps(data)))
-    response = answer(HelpRequest(pantalla="inicio", mensaje="¿Qué puedes hacer?"), "admin", set())
+    response = answer(HelpRequest(pantalla="inicio", mensaje="¿Cómo genero un reporte?"), "admin", set())
     assert response.fuente == "gemini"
-    assert response.intencion == "descubrir"
-    assert response.mensaje == "Puedo orientarte sobre estas funciones."
-    assert [action.id for action in response.acciones] == ["reportes", "pacientes_panel", "documentos_panel"]
+    assert response.intencion == "orientar"
+    assert response.mensaje.startswith("Aquí tienes una guía. Reportes")
+    assert [action.id for action in response.acciones] == ["reportes"]
     assert "motivo=introduccion_rechazada" in caplog.text
     assert "paracetamol" not in caplog.text
     assert "clave-ficticia" not in caplog.text
@@ -178,7 +203,7 @@ def test_diagnoses_missing_configuration_without_a_request(monkeypatch, caplog, 
     monkeypatch.setattr(conversational_ai.settings, "AI_HELP_MODEL", "modelo-ficticio")
     monkeypatch.setattr(conversational_ai.settings, field, SecretStr(" ") if field == "GEMINI_API_KEY" else " ")
     monkeypatch.setattr(conversational_ai, "_request", lambda *_: pytest.fail("Llamada inesperada"))
-    response = answer(HelpRequest(pantalla="inicio", mensaje="Hola"), "admin", set())
+    response = answer(HelpRequest(pantalla="inicio", mensaje="¿Cómo genero un reporte?"), "admin", set())
     assert response.fuente == "estatica"
     assert "no está disponible" in response.mensaje
     assert "motivo=configuracion_ausente" in caplog.text

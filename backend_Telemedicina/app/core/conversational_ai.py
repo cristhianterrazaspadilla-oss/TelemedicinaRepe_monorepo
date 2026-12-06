@@ -72,7 +72,7 @@ def select_guides(payload: dict, schema: type[GuideSchema]) -> GuideSchema | Gui
             "Si citas figura en operaciones y la pregunta es «a que hora debo presentarme con el medico» o equivalente, "
             "devuelve intencion consultar, guias vacías y consulta con operacion citas, periodo proximas y limite 1. "
             "Usa orientar para explicar pasos o dónde ver un dato, no para responder a la pregunta por ese dato. "
-            "Distingue descubrir (saludos y capacidades), orientar (explicar), abrir (pedir acceso a la pantalla), "
+            "Distingue descubrir (preguntas sobre capacidades), orientar (explicar), abrir (pedir acceso a la pantalla), "
             "aclarar (si hay varias guías pertinentes), reservar (quiere una nueva cita, no confirmar ni ver una existente) "
             "y fuera_de_alcance (peticiones sin guía, clínicas o ajenas al portal). Detecta paráfrasis. "
             "Usa consultar solo para una lectura de datos en el chat, nunca para modificar, pagar, cancelar, "

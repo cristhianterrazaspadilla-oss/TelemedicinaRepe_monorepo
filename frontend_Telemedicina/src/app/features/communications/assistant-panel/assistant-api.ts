@@ -13,6 +13,9 @@ export type Preferences = {
 export interface Guide {
   id: string;
   titulo: string;
+  proposito?: string;
+  diferencia?: string;
+  consulta_disponible?: boolean;
   requisitos: string[];
   pasos: string[];
   errores: string[];
@@ -27,21 +30,39 @@ export interface HelpTurn {
   contexto?: string | null;
 }
 
+export interface HelpFilters {
+  fecha: string | null;
+  desde: string | null;
+  estado: 'PENDIENTE' | 'CONFIRMADA' | 'COMPLETADA' | 'CANCELADA' | null;
+}
+
+export interface HelpRecord {
+  titulo: string;
+  fecha: string | null;
+  hora: string | null;
+  estado: string | null;
+  detalle: string | null;
+}
+
 export interface HelpAction {
+  cita_id?: number | null;
   tipo: 'orientar' | 'abrir' | 'reservar';
   id: string;
   etiqueta: string;
+  filtros?: HelpFilters | null;
 }
 
 export interface HelpReply {
   mensaje: string;
   guias: Guide[];
+  registros?: HelpRecord[];
   fuente: 'estatica' | 'gemini';
-  intencion: 'descubrir' | 'orientar' | 'abrir' | 'aclarar' | 'reservar' | 'fuera_de_alcance';
+  intencion: 'bienvenida' | 'saludar' | 'descubrir' | 'orientar' | 'abrir' | 'aclarar' | 'reservar' | 'fuera_de_alcance' | 'consultar';
   acciones: HelpAction[];
   tiene_mas: boolean;
   puede_reservar: boolean;
   contexto: string | null;
+  accesos_rapidos?: { acciones: HelpAction[]; tiene_mas: boolean } | null;
 }
 
 export interface Slot {
@@ -82,6 +103,12 @@ export class AssistantApi {
 
   help(pantalla: string, turn: HelpTurn) {
     return this.http.post<HelpReply>(this.base + '/ayuda', { pantalla, ...turn });
+  }
+
+  transcribe(audio: Blob, filename: string) {
+    const body = new FormData();
+    body.append('audio', audio, filename);
+    return this.http.post<{ texto: string }>(this.base + '/transcribir', body);
   }
 
   start() {

@@ -1,3 +1,5 @@
+import { MicrophoneActivity } from '../../../../core/services/microphone-activity.service';
+import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ReportVoiceCaptureService } from './report-voice-capture.service';
 
@@ -34,7 +36,7 @@ describe('captura web de dictado CU22', () => {
       configurable: true, value: { getUserMedia: vi.fn(async () => stream) },
     });
     vi.stubGlobal('MediaRecorder', FakeRecorder);
-    service = new ReportVoiceCaptureService();
+    service = TestBed.inject(ReportVoiceCaptureService);
   });
 
   afterEach(() => {
@@ -76,6 +78,19 @@ describe('captura web de dictado CU22', () => {
     });
     await expect(service.start(vi.fn())).rejects.toThrow('Permiso');
     expect(stopTrack).not.toHaveBeenCalled();
+  });
+
+  it('cede el micrófono a la videoconsulta y evita iniciar otra captura', async () => {
+    const activity = TestBed.inject(MicrophoneActivity);
+    const interrupted = vi.fn();
+    await service.start(interrupted);
+    expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledOnce();
+    activity.enterCall();
+    expect(interrupted).toHaveBeenCalledOnce();
+    expect(stopTrack).toHaveBeenCalledOnce();
+    await expect(service.start(vi.fn())).rejects.toThrow('videoconsulta');
+    expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledOnce();
+    activity.leaveCall();
   });
 
   it('mantiene disponible el texto cuando el contexto es inseguro o no hay formato', async () => {

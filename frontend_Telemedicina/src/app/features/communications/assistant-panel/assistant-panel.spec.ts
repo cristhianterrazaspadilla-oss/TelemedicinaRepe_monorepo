@@ -2,12 +2,14 @@ import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { provideRouter } from '@angular/router';
+import { provideRouter, Router } from '@angular/router';
 import { of, Subject } from 'rxjs';
 import { describe, expect, it, vi } from 'vitest';
 
 import { AuthService } from '../../../core/services/auth.service';
 import { TenantService } from '../../../core/services/tenant.service';
+import { MicrophoneActivity } from '../../../core/services/microphone-activity.service';
+import { VoiceCaptureService } from '../../../core/services/voice-capture.service';
 import { TokenService } from '../../../core/services/token.service';
 import { AssistantApi, Booking, HelpReply, Slot } from './assistant-api';
 import { AssistantPanel } from './assistant-panel';
@@ -18,7 +20,7 @@ const helpReply = (overrides: Partial<HelpReply> = {}): HelpReply => ({
   acciones: [], tiene_mas: false, puede_reservar: true, contexto: null, ...overrides,
 });
 
-async function openBookingPanel() {
+async function openBookingPanel(openDraft = true, welcome: Partial<HelpReply> = {}, clinicId = () => 2) {
   await TestBed.configureTestingModule({
     imports: [AssistantPanel],
     providers: [
@@ -27,7 +29,7 @@ async function openBookingPanel() {
         isAuthenticated: () => true, currentUser: () => ({ id_usuario: 12 }), isPaciente: () => true,
       } },
       { provide: TenantService, useValue: {
-        selectedTenantId: () => 2, clinicaId: () => 2, currentTenant: () => ({ rol: 'PACIENTE' }),
+        selectedTenantId: clinicId, clinicaId: clinicId, currentTenant: () => ({ rol: 'PACIENTE' }),
         isClinicaActiva: () => true,
       } },
     ],
@@ -61,15 +63,125 @@ async function openBookingPanel() {
   };
   fixture.detectChanges();
   click('Asistente');
-  request('POST', '/ayuda').flush(helpReply({ contexto: 'tema-previo' }));
+  const initial = request('POST', '/ayuda');
+  expect(initial.request.body.pagina).toBeUndefined();
+  initial.flush(helpReply({ intencion: 'bienvenida', mensaje: '¿En qué te puedo ayudar?',
+    contexto: openDraft ? 'tema-previo' : null, ...welcome }));
   fixture.detectChanges();
-  click('Reservar');
-  request('POST', '/reservas').flush(booking);
-  fixture.detectChanges();
-  return { fixture, http, root, button, click, request, send, booking };
+  if (openDraft) {
+    click('Reservar');
+    request('POST', '/reservas').flush(booking);
+    fixture.detectChanges();
+  }
+  const openHelp = (reply = helpReply({ contexto: 'tema-previo' })) => {
+    click('Ayuda');
+    const discovery = request('POST', '/ayuda');
+    expect(discovery.request.body.pagina).toBe(0);
+    discovery.flush(reply);
+    fixture.detectChanges();
+  };
+  return { fixture, http, root, button, click, request, send, booking, openHelp };
 }
 
 describe('Panel de ayuda y reservas', () => {
+  it('mantiene accesos rápidos en el encabezado y pagina con el contexto vigente', async () => {
+    const { fixture, http, root, button, request, send } = await openBookingPanel(false, {
+      contexto: 'agenda-firmada',
+      accesos_rapidos: { acciones: [{ tipo: 'orientar', id: 'mis_citas', etiqueta: 'Mis citas' }], tiene_mas: true },
+    });
+    const shortcuts = root.querySelector('header nav[aria-label="Accesos rápidos"]');
+    expect(shortcuts?.textContent).toContain('Mis citas');
+    expect(root.querySelector('[role="log"]')?.textContent).not.toContain('Mis citas');
+
+    await send('Hola');
+    const greeting = request('POST', '/ayuda');
+    expect(greeting.request.body.contexto).toBe('agenda-firmada');
+    greeting.flush(helpReply({ intencion: 'saludar', contexto: 'agenda-firmada' }));
+    fixture.detectChanges();
+    expect(root.querySelectorAll('header nav[aria-label="Accesos rápidos"]')).toHaveLength(1);
+    button('Más opciones')?.click();
+    const more = request('POST', '/ayuda');
+    expect(more.request.body).toMatchObject({ pagina: 1, contexto: 'agenda-firmada' });
+    more.flush(helpReply({ contexto: 'agenda-firmada' }));
+    http.expectNone((req) => req.url.includes('/reservas'));
+    http.verify();
+  });
+
+  it('evita repetir avisos al alternar Ayuda y Retomar con la misma revisión', async () => {
+    const { fixture, http, root, click, request, send, booking, openHelp } = await openBookingPanel();
+    const discovery = helpReply({ contexto: 'tema-previo', mensaje: 'Puedo orientar sobre tus funciones.' });
+    openHelp(discovery);
+    await send('Hola');
+    request('POST', '/ayuda').flush(helpReply({ contexto: 'tema-previo', intencion: 'saludar', mensaje: '¡Hola!' }));
+    fixture.detectChanges();
+    click('Retomar reserva');
+    request('GET', '/reservas/draft').flush(booking);
+    fixture.detectChanges();
+    openHelp(discovery);
+    const history = root.querySelector('[role="log"]')?.textContent ?? '';
+    expect(history.match(/La reserva sigue en preparación/g)).toHaveLength(1);
+    expect(history.match(/Indica tus preferencias/g)).toHaveLength(1);
+    expect(history.match(/Puedo orientar sobre tus funciones\./g)).toHaveLength(1);
+    expect(history).toContain('TúHola');
+    http.expectNone((req) => req.method === 'DELETE' || req.url.endsWith('/confirmar'));
+    http.verify();
+  });
+
+  it('abre con una bienvenida y muestra el catálogo al pedir Ayuda', async () => {
+    const { fixture, http, root, button, openHelp, request, send } = await openBookingPanel(false);
+    expect(root.textContent).toContain('¿En qué te puedo ayudar?');
+    expect(button('Ayuda')).toBeDefined();
+    expect(button('Reservar')).toBeDefined();
+    expect(button('Más opciones')).toBeUndefined();
+    openHelp(helpReply({
+      mensaje: 'Puedo consultar tus citas.', contexto: 'citas-previas', tiene_mas: true,
+      acciones: [{ id: 'mis_citas', tipo: 'orientar', etiqueta: 'Mis citas' }],
+    }));
+    expect(button('Más opciones')).toBeDefined();
+    await send('Hola');
+    const greeting = request('POST', '/ayuda');
+    expect(greeting.request.body).toMatchObject({ mensaje: 'Hola', contexto: 'citas-previas' });
+    greeting.flush(helpReply({
+      intencion: 'saludar', mensaje: '¡Hola! ¿En qué puedo ayudarte hoy?', contexto: 'citas-previas',
+    }));
+    fixture.detectChanges();
+    expect(root.textContent).toContain('¡Hola! ¿En qué puedo ayudarte hoy?');
+    expect(button('Mis citas')).toBeDefined();
+    expect(button('Más opciones')).toBeUndefined();
+    http.verify();
+  });
+
+  it('saluda en la reserva sin cambiar de modo ni tocar el borrador', async () => {
+    const { fixture, http, root, request, send, booking } = await openBookingPanel();
+    await send('Buenos días');
+    const greeting = request('POST', '/ayuda');
+    expect(greeting.request.body).toMatchObject({ mensaje: 'Buenos días', contexto: 'tema-previo' });
+    greeting.flush(helpReply({ intencion: 'saludar', mensaje: '¡Hola!', contexto: 'tema-previo' }));
+    fixture.detectChanges();
+    expect(root.textContent).toContain('Indica tus preferencias');
+    expect(root.querySelector('button[aria-pressed="true"]')?.textContent?.trim()).toBe('Reservar');
+    http.expectNone((req) => req.url.includes('/reservas'));
+    await send('Que sea presencial');
+    const update = request('POST', '/reservas/draft/mensaje');
+    expect(update.request.body.revision).toBe(booking.revision);
+    update.flush(booking);
+    http.verify();
+  });
+
+  it('deriva una consulta precedida por saludo sin cambiar la reserva', async () => {
+    const { fixture, http, root, request, send, button } = await openBookingPanel();
+    const text = 'Hola, ¿qué citas tengo mañana?';
+    await send(text);
+    const query = request('POST', '/ayuda');
+    expect(query.request.body.mensaje).toBe(text);
+    query.flush(helpReply({ intencion: 'consultar', mensaje: 'Citas del día' }));
+    fixture.detectChanges();
+    expect(root.textContent).toContain('Citas del día');
+    expect(button('Retomar reserva')).toBeDefined();
+    http.expectNone((req) => req.url.includes('/reservas'));
+    http.verify();
+  });
+
   it.each([
     ['Que sea presencial', 'modalidad', 'PRESENCIAL', 'modality'],
     ['Que sea por la tarde', 'franja', 'TARDE', 'time'],
@@ -108,14 +220,214 @@ describe('Panel de ayuda y reservas', () => {
     http.verify();
   });
 
+  it.each(['Ayuda', 'Reservar'])('dicta en %s, conserva el texto y solo envía al pulsar Enviar', async (mode) => {
+    const { fixture, root, http, request, click } = await openBookingPanel(mode === 'Reservar');
+    const capture = fixture.debugElement.injector.get(VoiceCaptureService);
+    const start = vi.spyOn(capture, 'start').mockResolvedValue();
+    const stop = vi.spyOn(capture, 'stop').mockResolvedValue({
+      blob: new Blob(['audio ficticio'], { type: 'audio/webm' }), filename: 'dictado.webm',
+    });
+    const input = root.querySelector<HTMLInputElement>('input[name=message]')!;
+    const edit = (text: string) => {
+      input.value = text;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      fixture.detectChanges();
+    };
+    edit('Por favor,');
+    root.querySelector<HTMLButtonElement>('[aria-label="Iniciar dictado"]')!.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(start).toHaveBeenCalledOnce();
+    expect(root.textContent).toContain('Grabando en español');
+    click('Detener');
+    await fixture.whenStable();
+    expect(stop).toHaveBeenCalledOnce();
+    const tx = request('POST', '/transcribir');
+    expect([...tx.request.body.keys()]).toEqual(['audio']);
+    http.expectNone((req) => req.url.endsWith('/ayuda') || req.url.endsWith('/mensaje') || req.url.endsWith('/confirmar'));
+    edit('Texto editado:');
+    tx.flush({ texto: mode === 'Reservar' ? 'Confirma la reserva' : 'mis documentos' });
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const text = mode === 'Reservar' ? 'Texto editado: Confirma la reserva' : 'Texto editado: mis documentos';
+    expect(input.value).toBe(text);
+    http.expectNone((req) => req.url.endsWith('/ayuda') || req.url.endsWith('/mensaje') || req.url.endsWith('/confirmar'));
+    edit(mode === 'Ayuda' ? text + ' recientes' : 'Confirma la reserva');
+    const submit = root.querySelector<HTMLButtonElement>('.composer button[type="submit"]')!;
+    submit.click();
+    fixture.detectChanges();
+    if (mode === 'Reservar') {
+      const turn = request('POST', '/reservas/draft/mensaje');
+      expect(turn.request.body).toEqual({ mensaje: 'Confirma la reserva', revision: 3 });
+      turn.flush({ id: 'draft', estado: 'RECOPILANDO', revision: 4, resultado: null });
+    } else {
+      const turn = request('POST', '/ayuda');
+      expect(turn.request.body.mensaje).toBe(text + ' recientes');
+      turn.flush(helpReply());
+    }
+    http.expectNone((req) => req.url.endsWith('/confirmar'));
+    http.verify();
+  });
+
+  it('cancela una transcripción pendiente, bloquea la captura en llamada y conserva el teclado', async () => {
+    const { fixture, root, http, request, click, send } = await openBookingPanel(false);
+    const capture = fixture.debugElement.injector.get(VoiceCaptureService);
+    const microphone = TestBed.inject(MicrophoneActivity);
+    const start = vi.spyOn(capture, 'start').mockResolvedValue();
+    const cancel = vi.spyOn(capture, 'cancel');
+    vi.spyOn(capture, 'stop').mockResolvedValue({ blob: new Blob(['test']), filename: 'dictado.wav' });
+    const mic = () => root.querySelector<HTMLButtonElement>('[aria-label="Iniciar dictado"]')!;
+    mic().click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    click('Detener');
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const pending = request('POST', '/transcribir');
+    click('Cancelar dictado');
+    expect(pending.cancelled).toBe(true);
+    expect(cancel).toHaveBeenCalled();
+    expect(root.querySelector<HTMLInputElement>('input[name=message]')!.value).toBe('');
+    microphone.enterCall();
+    fixture.detectChanges();
+    expect(mic().disabled).toBe(true);
+    expect(start).toHaveBeenCalledOnce();
+    await send('Texto por teclado');
+    request('POST', '/ayuda').flush(helpReply());
+    microphone.leaveCall();
+    http.verify();
+  });
+
+  it('descarta un permiso tardío al cerrar y un resultado tardío al cambiar de clínica', async () => {
+    const clinic = signal(2);
+    const { fixture, root, request, click } = await openBookingPanel(false, {}, clinic);
+    const capture = fixture.debugElement.injector.get(VoiceCaptureService);
+    let permit!: () => void;
+    vi.spyOn(capture, 'start').mockImplementationOnce(() => new Promise<void>((resolve) => { permit = resolve; }))
+      .mockResolvedValue(undefined);
+    vi.spyOn(capture, 'stop').mockResolvedValue({ blob: new Blob(['audio']), filename: 'dictado.wav' });
+    const mic = () => root.querySelector<HTMLButtonElement>('[aria-label="Iniciar dictado"]')!;
+    mic().click();
+    fixture.detectChanges();
+    expect(root.textContent).toContain('Solicitando acceso al micrófono');
+    click('Cerrar');
+    permit();
+    await fixture.whenStable();
+    click('Asistente');
+    expect(mic().disabled).toBe(false);
+    mic().click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    click('Detener');
+    await fixture.whenStable();
+    const tx = request('POST', '/transcribir');
+    clinic.set(3);
+    fixture.detectChanges();
+    expect(tx.cancelled).toBe(true);
+    click('Asistente');
+    request('POST', '/ayuda').flush(helpReply());
+    fixture.detectChanges();
+    expect(root.querySelector<HTMLInputElement>('input[name=message]')!.value).toBe('');
+  });
+
+  it('muestra errores en el micrófono, silencio y red sin generar una consulta', async () => {
+    const { fixture, root, http, request, click } = await openBookingPanel(false);
+    const capture = fixture.debugElement.injector.get(VoiceCaptureService);
+    vi.spyOn(capture, 'start').mockRejectedValueOnce(new Error('Permiso de micrófono denegado.'))
+      .mockResolvedValue(undefined);
+    vi.spyOn(capture, 'stop').mockRejectedValueOnce(new Error('No se detectó voz.'))
+      .mockResolvedValue({ blob: new Blob(['test']), filename: 'dictado.wav' });
+    const begin = async () => {
+      root.querySelector<HTMLButtonElement>('[aria-label="Iniciar dictado"]')!.click();
+      await fixture.whenStable();
+      fixture.detectChanges();
+    };
+    await begin();
+    expect(root.textContent).toContain('Permiso de micrófono denegado');
+    await begin();
+    click('Detener');
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(root.textContent).toContain('No se detectó voz');
+    await begin();
+    click('Detener');
+    await fixture.whenStable();
+    request('POST', '/transcribir').error(new ProgressEvent('error'));
+    fixture.detectChanges();
+    expect(root.textContent).toContain('No se pudo transcribir');
+    http.expectNone((req) => req.url.endsWith('/ayuda') || req.url.endsWith('/mensaje'));
+    http.verify();
+  });
+
+  it('abre la cita exacta de CU15 y rechaza destinos ajenos con cita_id', async () => {
+    const { fixture, http, click, request, send } = await openBookingPanel(false);
+    const navigate = vi.spyOn(TestBed.inject(Router), 'navigateByUrl').mockResolvedValue(true);
+    await send('¿Tengo una videoconsulta próxima?');
+    request('POST', '/ayuda').flush(helpReply({
+      intencion: 'consultar',
+      contexto: 'videoconsultas-firmadas',
+      acciones: [
+        { tipo: 'abrir', id: 'teleconsulta_paciente', etiqueta: 'Abrir videoconsulta 10', cita_id: 10 },
+        { tipo: 'abrir', id: 'mis_documentos', etiqueta: 'Destino inválido', cita_id: 10 },
+        { tipo: 'abrir', id: 'teleconsulta_medico', etiqueta: 'Identificador inválido', cita_id: -1 },
+      ],
+    }));
+    fixture.detectChanges();
+    click('Destino inválido');
+    click('Identificador inválido');
+    expect(navigate).not.toHaveBeenCalled();
+    click('Abrir videoconsulta 10');
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('/citas/10/teleconsulta');
+    expect(assistantScreen('/admin/teleconsulta/10')).toBe('teleconsulta_medico');
+    expect(assistantScreen('/citas/10/teleconsulta')).toBe('teleconsulta_paciente');
+    http.verify();
+  });
+
+  it.each(['botón', 'texto'])('navega con los filtros por %s sin perder la reserva', async (entry) => {
+    const { fixture, http, click, root, request, send } = await openBookingPanel();
+    const router = TestBed.inject(Router);
+    const navigate = vi.spyOn(router, 'navigateByUrl').mockResolvedValue(true);
+    const action = {
+      tipo: 'abrir', id: 'mis_citas', etiqueta: 'Ver listado completo',
+      filtros: { fecha: '2027-01-12', desde: null, estado: 'PENDIENTE' },
+    } as const;
+    await send('¿Cuáles son mis dos próximas citas pendientes?');
+    request('POST', '/ayuda').flush(helpReply({
+      intencion: 'consultar', contexto: 'citas-locales', mensaje: 'Citas pendientes.',
+      registros: [{ titulo: 'Consulta ficticia', fecha: '2027-01-12', hora: '09:00',
+        estado: 'PENDIENTE', detalle: 'PRESENCIAL' }],
+      acciones: [action],
+    }));
+    fixture.detectChanges();
+    expect(root.querySelector('ul[aria-label="Resultados de la consulta"]')?.textContent).toContain('12/01/2027');
+    expect(root.textContent).toContain('La reserva sigue en preparación');
+    expect(root.textContent).toContain('Retomar reserva');
+    if (entry === 'texto') {
+      await send('Ver listado completo');
+      const listing = request('POST', '/ayuda');
+      expect(listing.request.body).toMatchObject({ mensaje: 'Ver listado completo', contexto: 'citas-locales' });
+      listing.flush(helpReply({ intencion: 'abrir', mensaje: 'Abre el listado con los filtros.', acciones: [action] }));
+      fixture.detectChanges();
+      const messages = root.querySelectorAll('[role="log"] article');
+      const button = messages[messages.length - 1].querySelector<HTMLButtonElement>('button');
+      expect(button?.textContent?.trim()).toBe('Ver listado completo');
+      button?.click();
+    } else {
+      click('Ver listado completo');
+    }
+    expect(navigate.mock.calls[0][0].toString()).toBe('/mis-citas?fecha=2027-01-12&estado=PENDIENTE');
+    http.expectNone((req) => req.url.endsWith('/confirmar') || req.method === 'DELETE');
+    http.verify();
+  });
+
   it.each([
     ['botón', 404, 'Conversación no encontrada', 'Not Found'],
     ['botón', 409, 'La conversación terminó. Inicia otra para reservar.', 'Conflict'],
     ['texto', 404, 'Conversación no encontrada', 'Not Found'],
     ['texto', 409, 'La conversación terminó. Inicia otra para reservar.', 'Conflict'],
   ])('retira el borrador con %s y HTTP %i y exige una acción para abrir otro', async (method, status, detail, statusText) => {
-    const { fixture, http, root, button, request, send, click, booking } = await openBookingPanel();
-    click('Ayuda');
+    const { fixture, http, root, button, request, send, click, booking, openHelp } = await openBookingPanel();
+    openHelp();
     if (method === 'botón') {
       click('Retomar reserva');
     } else {
@@ -138,8 +450,8 @@ describe('Panel de ayuda y reservas', () => {
   });
 
   it('conserva el borrador si el 409 corresponde a revisión después de retomar por texto', async () => {
-    const { fixture, http, button, request, send, click, booking } = await openBookingPanel();
-    click('Ayuda');
+    const { fixture, http, button, request, send, booking, openHelp } = await openBookingPanel();
+    openHelp();
     await send('Quiero una consulta');
     request('POST', '/ayuda').flush(helpReply({ intencion: 'reservar' }));
     request('GET', '/reservas/draft').flush(booking);
@@ -150,14 +462,14 @@ describe('Panel de ayuda y reservas', () => {
     fixture.detectChanges();
     expect(button('Actualizar disponibilidad')).toBeDefined();
     expect(button('Iniciar otra reserva')).toBeUndefined();
-    click('Ayuda');
+    openHelp();
     expect(button('Retomar reserva')).toBeDefined();
     http.verify();
   });
 
   it('conserva el borrador al recibir un 409 al leerlo sin indicación de expiración', async () => {
-    const { fixture, http, root, button, request, click } = await openBookingPanel();
-    click('Ayuda');
+    const { fixture, http, root, button, request, click, openHelp } = await openBookingPanel();
+    openHelp();
     click('Retomar reserva');
     request('GET', '/reservas/draft').flush(
       { detail: 'Conflicto temporal al recuperar los datos.' }, { status: 409, statusText: 'Conflict' },
@@ -346,6 +658,9 @@ describe('Panel de ayuda y reservas', () => {
     prepare.flush(proposal);
     fixture.detectChanges();
     button('Ayuda')?.click();
+    const discovery = http.expectOne((request) => request.url.endsWith('/asistente/ayuda'));
+    expect(discovery.request.body.pagina).toBe(0);
+    discovery.flush(helpReply());
     fixture.detectChanges();
     expect(button('Confirmar reserva')).toBeUndefined();
     expect(root.textContent).toContain('La reserva sigue en preparación');

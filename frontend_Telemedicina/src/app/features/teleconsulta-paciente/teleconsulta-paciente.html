@@ -1,3 +1,19 @@
+@if (estadoSala() !== 'sala') {
+  <section class="mx-auto max-w-2xl p-6 space-y-4">
+    <h1 class="text-xl font-bold">Videoconsulta</h1>
+    @if (estadoSala() === 'cargando') { <p role="status">Comprobando acceso…</p> }
+    @if (acceso(); as cita) {
+      <p>{{ cita.medico }} · {{ cita.fecha }} · {{ cita.hora_inicio }}–{{ cita.hora_fin }}</p>
+      <p>{{ estadoAcceso[cita.acceso] }}</p>
+      <button type="button" class="rounded-lg bg-[#0b2948] px-4 py-2 text-white"
+              [disabled]="estadoSala() === 'cargando'" (click)="comprobarAcceso(cita.acceso === 'DISPONIBLE')">
+        {{ cita.acceso === 'DISPONIBLE' ? 'Entrar a la videollamada' : 'Comprobar acceso' }}
+      </button>
+    }
+    @if (errorAcceso()) { <p role="alert">{{ errorAcceso() }}</p> }
+    <a class="block underline" href="/mis-citas">Volver a Mis citas</a>
+  </section>
+} @else {
 <div class="min-h-screen bg-[#f1f5f9] p-4 lg:p-7 font-sans flex flex-col justify-between">
   
   <!-- 1. ENCABEZADO SUPERIOR DE LA SALA (CON INDICADOR DE ESTADO EN TIEMPO REAL) -->
@@ -209,41 +225,10 @@
             </h2>
             
             <p class="text-slate-300 text-xs sm:text-sm leading-relaxed mb-4 max-w-md">
-              El médico aún no ha ingresado a la sala. Te encuentras en la fila virtual de {{ cita().clinicaTag }}.
+              La sala está abierta. El estado se actualiza al conectarse el médico.
             </p>
 
-            <!-- 2 CAJAS DE MÉTRICAS DINÁMICAS (MISMA DINÁMICA QUE MÓVIL) -->
-            <div class="grid grid-cols-2 gap-3 w-full max-w-md mb-4 text-left">
-              <!-- Caja 1: Posición -->
-              <div class="bg-white/10 backdrop-blur-md border border-white/15 rounded-2xl p-3 sm:p-4">
-                <span class="text-[10px] sm:text-xs font-extrabold text-blue-300 tracking-wider uppercase block">TU POSICIÓN</span>
-                <span class="text-2xl sm:text-3xl font-black text-white leading-tight mt-1 block">{{ cita().posicionFila }}°</span>
-                <span class="text-[11px] text-slate-300 mt-0.5 block">{{ cita().pacientesAntes }} paciente antes</span>
-              </div>
 
-              <!-- Caja 2: Tiempo Estimado -->
-              <div class="bg-white/10 backdrop-blur-md border border-white/15 rounded-2xl p-3 sm:p-4">
-                <span class="text-[10px] sm:text-xs font-extrabold text-emerald-300 tracking-wider uppercase block">TIEMPO ESTIMADO</span>
-                <span class="text-2xl sm:text-3xl font-black text-emerald-400 leading-tight mt-1 block">{{ cita().tiempoEstimadoMin }} min</span>
-                <span class="text-[11px] text-slate-300 mt-0.5 block">Se actualiza en tiempo real</span>
-              </div>
-            </div>
-
-            <!-- BARRA DE PROGRESO DE 4 PASOS -->
-            <div class="w-full max-w-md mb-4">
-              <div class="flex items-center gap-1.5 mb-1.5">
-                <div class="flex-1 h-1.5 rounded-full bg-emerald-500"></div>
-                <div class="flex-1 h-1.5 rounded-full bg-emerald-500"></div>
-                <div class="flex-1 h-1.5 rounded-full bg-emerald-400 animate-pulse"></div>
-                <div class="flex-1 h-1.5 rounded-full bg-white/20"></div>
-              </div>
-              <div class="flex justify-between text-[10px] sm:text-xs text-slate-300 font-semibold px-0.5">
-                <span>Check-in</span>
-                <span>En fila</span>
-                <span class="text-emerald-300 font-bold">Tu turno</span>
-                <span class="text-slate-500">En consulta</span>
-              </div>
-            </div>
 
             <!-- REVISA TU EQUIPO Y PERIFÉRICOS -->
             <div class="flex flex-wrap items-center justify-center gap-2 mb-3">
@@ -472,3 +457,5 @@
 
   </div>
 </div>
+
+}

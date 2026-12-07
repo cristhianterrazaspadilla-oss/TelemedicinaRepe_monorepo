@@ -1,3 +1,5 @@
+import { MicrophoneActivity } from './microphone-activity.service';
+import { tap } from 'rxjs';
 import { Injectable, inject, signal } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { environment } from '../../../environments/environment';
@@ -15,29 +17,15 @@ export interface MensajeConsulta {
   archivoUrl?: string;
 }
 
-const STORAGE_MENSAJES = 'teleconsulta_mensajes_sesion';
-const STORAGE_SESION_ACTUAL = 'teleconsulta_id_sesion_actual';
-const CHANNEL_NAME = 'teleconsulta_sincronizacion_global';
-
-const MENSAJE_INICIAL_GENERICO: MensajeConsulta[] = [
-  {
-    id: 'msg-bienvenida-0',
-    remitente: 'Sistema Médico',
-    hora: 'Inicio',
-    esDoctor: false,
-    esSistema: true,
-    texto: 'Sala de consulta virtual conectada. La sesión y los documentos clínicos intercambiados están protegidos bajo cifrado médico de extremo a extremo.'
-  }
-];
-
 @Injectable({
   providedIn: 'root'
 })
 export class ChatConsultaRealtimeService {
+  private readonly microphone = inject(MicrophoneActivity);
   private readonly http = inject(HttpClient);
 
   // Lista reactiva de mensajes de la consulta
-  readonly mensajes = signal<MensajeConsulta[]>(this.cargarMensajesIniciales());
+  readonly mensajes = signal<MensajeConsulta[]>([]);
 
   // Estado de presencia en tiempo real
   readonly doctorConectado = signal<boolean>(false);
@@ -46,50 +34,21 @@ export class ChatConsultaRealtimeService {
   readonly doctorNombre = signal<string>('Dr. Roberto Gómez Flores');
   readonly pacienteNombre = signal<string>('Mateo Valdez Quiroga');
 
-  private canal?: BroadcastChannel;
   private heartbeatTimer?: any;
-  private timeoutDoctorTimer?: any;
   private pollingBackendTimer?: any;
-  private idCitaActual: number | string = 42;
+  private idCitaActual: number | string | null = null;
   private esInstanciaDoctor = false;
   private esInstanciaPaciente = false;
 
-  constructor() {
-    this.iniciarCanalSincronizacion();
-  }
-
-  /**
-   * Inicia o reinicia la sesión para un paciente o consulta específica.
-   */
-  iniciarSesion(idConsulta: string | number, nombrePaciente: string = 'Mateo Valdez Quiroga'): void {
-    const idStr = String(idConsulta || 42);
-    this.idCitaActual = idStr;
+  iniciarSesion(idConsulta: string | number, nombrePaciente: string): void {
+    this.microphone.enterCall();
+    this.idCitaActual = idConsulta;
     this.consultaFinalizada.set(false);
     this.pacienteConectado.set(false);
     this.doctorConectado.set(false);
-
-    const idAnterior = localStorage.getItem(STORAGE_SESION_ACTUAL);
-
-    if (idAnterior !== idStr) {
-      localStorage.setItem(STORAGE_SESION_ACTUAL, idStr);
-      this.limpiarHistorial(false);
-    }
-
+    this.limpiarHistorial();
     this.pacienteNombre.set(nombrePaciente);
     this.iniciarSincronizacionBackend();
-  }
-
-  private cargarMensajesIniciales(): MensajeConsulta[] {
-    try {
-      const guardados = localStorage.getItem(STORAGE_MENSAJES);
-      if (guardados) {
-        const parsed = JSON.parse(guardados);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed;
-        }
-      }
-    } catch {}
-    return [...MENSAJE_INICIAL_GENERICO];
   }
 
   iniciarSincronizacionBackend(): void {
@@ -115,7 +74,7 @@ export class ChatConsultaRealtimeService {
     // 1. Sincronizar presencia y estado de finalización con el backend
     this.http.get<any>(`${environment.apiUrl}/citas/${id}/presencia`).subscribe({
       next: (data) => {
-        if (data) {
+        if (this.idCitaActual === id && data) {
           if (data.estado === 'FINALIZADA' && !this.esInstanciaDoctor) {
             this.consultaFinalizada.set(true);
             this.doctorConectado.set(false);
@@ -139,7 +98,7 @@ export class ChatConsultaRealtimeService {
     // 2. Sincronizar mensajes de chat
     this.http.get<MensajeConsulta[]>(`${environment.apiUrl}/citas/${id}/chat/realtime`).subscribe({
       next: (mensajesServidor) => {
-        if (Array.isArray(mensajesServidor) && mensajesServidor.length > 0) {
+        if (this.idCitaActual === id && Array.isArray(mensajesServidor) && mensajesServidor.length > 0) {
           this.mensajes.update((locales) => {
             const idsLocales = new Set(locales.map((m) => m.id));
             let hayNuevos = false;
@@ -153,7 +112,6 @@ export class ChatConsultaRealtimeService {
             }
 
             if (hayNuevos) {
-              this.guardarEnStorage(listaActualizada);
               return listaActualizada;
             }
             return locales;
@@ -162,85 +120,6 @@ export class ChatConsultaRealtimeService {
       },
       error: () => {}
     });
-  }
-
-  private iniciarCanalSincronizacion(): void {
-    if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
-      this.canal = new BroadcastChannel(CHANNEL_NAME);
-      this.canal.onmessage = (event) => {
-        const data = event.data;
-        if (!data) return;
-
-        switch (data.tipo) {
-          case 'NUEVO_MENSAJE':
-            if (data.mensaje) {
-              this.mensajes.update((lista) => {
-                if (lista.some((m) => m.id === data.mensaje.id)) return lista;
-                const nuevaLista = [...lista, data.mensaje];
-                this.guardarEnStorage(nuevaLista);
-                return nuevaLista;
-              });
-            }
-            break;
-
-          case 'LIMPIAR_CHAT':
-            this.mensajes.set([...MENSAJE_INICIAL_GENERICO]);
-            this.guardarEnStorage(MENSAJE_INICIAL_GENERICO);
-            break;
-
-          case 'DOCTOR_PRESENTE':
-            this.doctorConectado.set(true);
-            if (data.nombre) this.doctorNombre.set(data.nombre);
-            this.renovarTimeoutDoctor();
-            break;
-
-          case 'DOCTOR_DESCONECTADO':
-            this.doctorConectado.set(false);
-            break;
-
-          case 'CONSULTA_FINALIZADA':
-            if (!this.esInstanciaDoctor) {
-              this.consultaFinalizada.set(true);
-              this.doctorConectado.set(false);
-            }
-            break;
-
-          case 'PACIENTE_PRESENTE':
-            this.pacienteConectado.set(true);
-            if (data.nombre) this.pacienteNombre.set(data.nombre);
-            break;
-
-          case 'PACIENTE_DESCONECTADO':
-            this.pacienteConectado.set(false);
-            break;
-
-          case 'CONSULTAR_ESTADO_DOCTOR':
-            if (this.esInstanciaDoctor) {
-              this.notificarDoctorPresente(this.doctorNombre());
-            }
-            break;
-
-          case 'CONSULTAR_ESTADO_PACIENTE':
-            if (this.esInstanciaPaciente) {
-              this.notificarPacientePresente(this.pacienteNombre());
-            }
-            break;
-        }
-      };
-    }
-
-    if (typeof window !== 'undefined') {
-      window.addEventListener('storage', (e) => {
-        if (e.key === STORAGE_MENSAJES && e.newValue) {
-          try {
-            const nuevos = JSON.parse(e.newValue);
-            if (Array.isArray(nuevos)) {
-              this.mensajes.set(nuevos);
-            }
-          } catch {}
-        }
-      });
-    }
   }
 
   // --- MÉTODOS DE PRESENCIA DEL DOCTOR ---
@@ -252,13 +131,10 @@ export class ChatConsultaRealtimeService {
     this.doctorConectado.set(true);
 
     this.reportarPresenciaBackend('DOCTOR', true, nombreDoctor);
-    this.notificarDoctorPresente(nombreDoctor);
-    this.enviarAlCanal({ tipo: 'CONSULTAR_ESTADO_PACIENTE' });
     this.sincronizarConBackend();
 
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
     this.heartbeatTimer = setInterval(() => {
-      this.notificarDoctorPresente(this.doctorNombre());
       this.reportarPresenciaBackend('DOCTOR', true, this.doctorNombre());
     }, 2000);
   }
@@ -271,33 +147,23 @@ export class ChatConsultaRealtimeService {
       this.heartbeatTimer = undefined;
     }
     this.reportarPresenciaBackend('DOCTOR', false);
-    this.enviarAlCanal({ tipo: 'DOCTOR_DESCONECTADO' });
+    this.detenerSincronizacionBackend();
+    this.idCitaActual = null;
+    this.microphone.leaveCall();
   }
 
-  finalizarConsultaPorDoctor(): void {
-    this.esInstanciaDoctor = false;
-    this.doctorConectado.set(false);
-    this.pacienteConectado.set(false);
-    if (this.heartbeatTimer) {
+  finalizarConsultaPorDoctor() {
+    return this.http.post(environment.apiUrl + '/citas/' + this.idCitaActual + '/presencia', {
+      rol: 'FINALIZAR', conectado: false,
+    }).pipe(tap(() => {
+      this.esInstanciaDoctor = false;
+      this.doctorConectado.set(false);
+      this.pacienteConectado.set(false);
       clearInterval(this.heartbeatTimer);
-      this.heartbeatTimer = undefined;
-    }
-    const id = this.idCitaActual;
-    if (id) {
-      this.http.post<any>(`${environment.apiUrl}/citas/${id}/presencia`, {
-        rol: 'FINALIZAR',
-        conectado: false
-      }).subscribe({ error: () => {} });
-    }
-    try {
-      localStorage.removeItem(STORAGE_MENSAJES);
-      localStorage.removeItem(STORAGE_SESION_ACTUAL);
-    } catch {}
-    this.enviarAlCanal({ tipo: 'CONSULTA_FINALIZADA' });
-  }
-
-  notificarDoctorPresente(nombre: string): void {
-    this.enviarAlCanal({ tipo: 'DOCTOR_PRESENTE', nombre });
+      this.detenerSincronizacionBackend();
+      this.idCitaActual = null;
+      this.microphone.leaveCall();
+    }));
   }
 
   // --- MÉTODOS DE PRESENCIA DEL PACIENTE ---
@@ -309,15 +175,12 @@ export class ChatConsultaRealtimeService {
     this.pacienteConectado.set(true);
 
     this.reportarPresenciaBackend('PACIENTE', true, nombrePaciente);
-    this.enviarAlCanal({ tipo: 'PACIENTE_PRESENTE', nombre: nombrePaciente });
 
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
     this.heartbeatTimer = setInterval(() => {
-      this.notificarPacientePresente(this.pacienteNombre());
       this.reportarPresenciaBackend('PACIENTE', true, this.pacienteNombre());
     }, 2000);
 
-    this.preguntarEstadoDoctor();
     this.sincronizarConBackend();
   }
 
@@ -329,15 +192,9 @@ export class ChatConsultaRealtimeService {
       this.heartbeatTimer = undefined;
     }
     this.reportarPresenciaBackend('PACIENTE', false);
-    this.enviarAlCanal({ tipo: 'PACIENTE_DESCONECTADO' });
-  }
-
-  notificarPacientePresente(nombre: string): void {
-    this.enviarAlCanal({ tipo: 'PACIENTE_PRESENTE', nombre });
-  }
-
-  preguntarEstadoDoctor(): void {
-    this.enviarAlCanal({ tipo: 'CONSULTAR_ESTADO_DOCTOR' });
+    this.detenerSincronizacionBackend();
+    this.idCitaActual = null;
+    this.microphone.leaveCall();
   }
 
   private reportarPresenciaBackend(rol: 'DOCTOR' | 'PACIENTE', conectado: boolean, nombre?: string): void {
@@ -350,7 +207,7 @@ export class ChatConsultaRealtimeService {
       nombre
     }).subscribe({
       next: (res) => {
-        if (res) {
+        if (this.idCitaActual === id && res) {
           if (res.estado === 'FINALIZADA' && rol === 'PACIENTE') {
             this.consultaFinalizada.set(true);
             this.doctorConectado.set(false);
@@ -365,15 +222,6 @@ export class ChatConsultaRealtimeService {
       },
       error: () => {}
     });
-  }
-
-  private renovarTimeoutDoctor(): void {
-    if (this.timeoutDoctorTimer) clearTimeout(this.timeoutDoctorTimer);
-    this.timeoutDoctorTimer = setTimeout(() => {
-      if (!this.esInstanciaDoctor) {
-        this.sincronizarConBackend();
-      }
-    }, 5000);
   }
 
   // --- MENSAJERÍA Y ARCHIVOS ADJUNTOS ---
@@ -405,13 +253,7 @@ export class ChatConsultaRealtimeService {
 
     this.mensajes.update((lista) => {
       const nuevaLista = [...lista, nuevoMensaje];
-      this.guardarEnStorage(nuevaLista);
       return nuevaLista;
-    });
-
-    this.enviarAlCanal({
-      tipo: 'NUEVO_MENSAJE',
-      mensaje: nuevoMensaje
     });
 
     const idCita = this.idCitaActual;
@@ -483,31 +325,7 @@ export class ChatConsultaRealtimeService {
     }
   }
 
-  limpiarHistorial(notificar: boolean = true): void {
-    this.mensajes.set([...MENSAJE_INICIAL_GENERICO]);
-    this.guardarEnStorage(MENSAJE_INICIAL_GENERICO);
-    if (notificar) {
-      this.enviarAlCanal({ tipo: 'LIMPIAR_CHAT' });
-    }
-  }
-
-  private enviarAlCanal(payload: any): void {
-    if (this.canal) {
-      try {
-        this.canal.postMessage(payload);
-      } catch {}
-    }
-  }
-
-  private guardarEnStorage(lista: MensajeConsulta[]): void {
-    try {
-      // Guardar en localStorage (si un archivo base64 grande supera la cuota, guardar metadatos)
-      localStorage.setItem(STORAGE_MENSAJES, JSON.stringify(lista));
-    } catch {
-      try {
-        const livianos = lista.map((m) => ({ ...m, archivoUrl: undefined }));
-        localStorage.setItem(STORAGE_MENSAJES, JSON.stringify(livianos));
-      } catch {}
-    }
+  limpiarHistorial(): void {
+    this.mensajes.set([]);
   }
 }

@@ -1,16 +1,18 @@
 import math
 from datetime import date
 from typing import List, Optional, Tuple
-from sqlalchemy import text as sql_text
+from sqlalchemy import select, text as sql_text
 from sqlalchemy.orm import Session
 
 from app.modules.auth.models import Usuario
 from app.modules.medical_records.clinical_documents.dependencies import (
+    DOCUMENT_READ_PERMISSION_BY_TYPE,
     get_role_name,
     user_can_read_document_type,
     user_has_permission,
 )
 from app.modules.medical_records.clinical_documents.models import DocumentoClinico
+from app.modules.medical_records.models import Paciente
 from app.modules.medical_records.clinical_documents.schemas import (
     DocumentoClinicoCreateRequest,
     DocumentoClinicoUpdateRequest,
@@ -105,6 +107,38 @@ def list_documents(
         .all()
     )
     return items, total, total_pages
+
+
+def recent_document_metadata(
+    db: Session, current_user: Usuario, tenant_id: int, *, patient: bool, offset: int, limit: int,
+):
+    role = get_role_name(db, current_user.id_rol)
+    filters = {}
+    if patient:
+        if role != "PACIENTE":
+            raise DocumentServiceError(403, "Rol no autorizado para documentos propios")
+        patient_id = db.scalar(select(Paciente.id_paciente).where(
+            Paciente.id_clinica == tenant_id, Paciente.id_usuario == current_user.id_usuario,
+        ))
+        if not patient_id:
+            raise DocumentServiceError(404, "Perfil de paciente no configurado para esta clínica")
+        filters["id_paciente"] = patient_id
+    elif not user_has_permission(db, current_user.id_rol, PERMISO_SEARCH):
+        raise DocumentServiceError(403, "Permiso denegado para buscar documentos")
+
+    types = [
+        kind for kind in DOCUMENT_READ_PERMISSION_BY_TYPE
+        if user_can_read_document_type(db, current_user.id_rol, kind)
+    ]
+    if role == "RECEPCION":
+        types = [kind for kind in types if kind != "RESULTADO_LAB"]
+    stmt = _apply_role_scope(db, select(DocumentoClinico), current_user, tenant_id, filters)
+    return db.execute(
+        stmt.with_only_columns(DocumentoClinico.tipo_documento, DocumentoClinico.fecha_documento)
+        .where(DocumentoClinico.tipo_documento.in_(types))
+        .order_by(DocumentoClinico.fecha_documento.desc(), DocumentoClinico.id_documento.desc())
+        .offset(offset).limit(limit)
+    ).all()
 
 
 def get_document_or_404(

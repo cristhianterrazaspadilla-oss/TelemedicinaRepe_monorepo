@@ -131,6 +131,12 @@
     } @else {
       <!-- 3. LISTADO DE TARJETAS DE CITA 100% REALES -->
       <div class="space-y-4">
+        @if (assistantFilters(); as filters) {
+          <div class="mb-3 rounded-lg border border-slate-200 bg-white p-3 text-sm">
+            <span>Filtro de citas {{ filters.date || filters.from }} {{ filters.status }}</span>
+            <a routerLink="/mis-citas" class="ml-2 font-semibold underline">Quitar filtro</a>
+          </div>
+        }
         @for (cita of citasMostradas(); track cita.id_cita) {
           <div class="bg-white border border-slate-200/80 rounded-2xl p-4 sm:p-5 shadow-xs hover:shadow-md transition-all flex flex-col md:flex-row md:items-center justify-between gap-4 animate-in fade-in duration-200">
             

@@ -1,7 +1,8 @@
-import { Component, OnInit, inject, signal, computed } from '@angular/core';
+import { Component, DestroyRef, OnInit, inject, signal, computed } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule, ReactiveFormsModule, FormBuilder, FormGroup, Validators } from '@angular/forms';
-import { Router } from '@angular/router';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { ActivatedRoute, Router } from '@angular/router';
 import { HttpErrorResponse } from '@angular/common/http';
 import { Subscription, finalize, map } from 'rxjs';
 import { AppointmentService } from '../../../core/services/appointment.service';
@@ -13,6 +14,8 @@ import { Paciente } from '../../../core/models/patient.models';
 import { MedicoResponse } from '../../../core/models/medico.models';
 
 import { ChatFloatingWidgetComponent } from '../../teleconsulta/components/chat-floating-widget/chat-floating-widget.component';
+
+import { appointmentListFilters } from '../appointment-list-filters';
 
 @Component({
   selector: 'app-consultas',
@@ -27,6 +30,9 @@ export class ConsultasComponent implements OnInit {
   readonly medicoService = inject(MedicoService);
   readonly authService = inject(AuthService);
   readonly router = inject(Router);
+  private readonly route = inject(ActivatedRoute);
+  private readonly destroyRef = inject(DestroyRef);
+  readonly filterFrom = signal('');
   private readonly fb = inject(FormBuilder);
 
   // Estados reactivos con Signals
@@ -150,6 +156,11 @@ export class ConsultasComponent implements OnInit {
       list = list.filter((c) => c.estado?.toUpperCase() === status.toUpperCase());
     }
 
+    const from = this.filterFrom();
+    if (from) {
+      list = list.filter((c) => !!c.fecha_cita && c.fecha_cita >= from &&
+        (status !== 'TODOS' || ['PENDIENTE', 'CONFIRMADA'].includes(c.estado)));
+    }
     if (filterDate) {
       list = list.filter((c) => c.fecha_cita === filterDate);
     }
@@ -162,6 +173,12 @@ export class ConsultasComponent implements OnInit {
       this.router.navigate(['/mis-citas']);
       return;
     }
+    this.route.queryParamMap.pipe(takeUntilDestroyed(this.destroyRef)).subscribe((params) => {
+      const filters = appointmentListFilters(params);
+      this.selectedFilterDate.set(filters.date);
+      this.selectedStatusFilter.set(filters.status || 'TODOS');
+      this.filterFrom.set(filters.from);
+    });
     this.initForm();
     this.cargarDatosIniciales();
   }
@@ -241,6 +258,7 @@ export class ConsultasComponent implements OnInit {
     this.searchTerm.set('');
     this.selectedFilterDate.set('');
     this.selectedStatusFilter.set('TODOS');
+    this.filterFrom.set('');
   }
 
   // EDICIÓN EN TIEMPO REAL

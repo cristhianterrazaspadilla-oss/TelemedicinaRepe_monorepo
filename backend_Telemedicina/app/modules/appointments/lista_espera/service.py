@@ -464,11 +464,13 @@ def listar_inscripciones(
     fecha_deseada: Optional[date] = None,
     page: int = 1,
     page_size: int = 50,
+    offset: int | None = None,
+    with_positions: bool = True,
 ):
     condiciones = [ListaEspera.id_clinica == tenant_id]
     if _es_paciente(user):
         paciente = db.execute(
-            select(Paciente).where(Paciente.id_usuario == user.id_usuario)
+            select(Paciente).where(Paciente.id_usuario == user.id_usuario, Paciente.id_clinica == tenant_id)
         ).scalars().first()
         if paciente is None:
             return 0, []
@@ -492,10 +494,11 @@ def listar_inscripciones(
         select(ListaEspera)
         .where(*condiciones)
         .order_by(ListaEspera.prioridad.desc(), ListaEspera.fecha_creacion.asc(), ListaEspera.id_lista_espera.asc())
-        .offset((page - 1) * page_size)
+        .offset((page - 1) * page_size if offset is None else offset)
         .limit(page_size)
     ).scalars().all()
-    _posiciones(db, tenant_id, items)
+    if with_positions:
+        _posiciones(db, tenant_id, items)
     return total, items
 
 

@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "git": { "deploymentEnabled": { "fix/ayuda-laboratorio": false, "fix/pulido-fase-1-cu37-cu40": false, "feat/asistente-conversacional-cu37-cu38": false } },
+  "git": { "deploymentEnabled": { "fix/ayuda-laboratorio": false, "fix/pulido-fase-1-cu37-cu40": false, "feat/asistente-conversacional-cu37-cu38": false, "fix/respaldo-orientacion-cu37": false } },
   "installCommand": "npm ci",
   "buildCommand": "npm run build:vercel",
   "outputDirectory": "dist/frontend_Telemedicina/browser",

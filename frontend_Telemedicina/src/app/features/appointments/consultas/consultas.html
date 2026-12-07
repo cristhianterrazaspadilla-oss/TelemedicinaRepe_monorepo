@@ -121,6 +121,10 @@
       </div>
 
       <!-- Filtro Hoy -->
+      @if (filterFrom()) {
+        <button type="button" class="rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                (click)="filterFrom.set('')">Desde {{ filterFrom() }} · Quitar filtro</button>
+      }
       <button
         type="button"
         (click)="filtrarPorHoy()"

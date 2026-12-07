@@ -3,7 +3,22 @@
   <!-- ========================================================================= -->
   <!-- VISTA 1: LISTADO Y SELECCIÓN DE TELECONSULTAS DEL DOCTOR                 -->
   <!-- ========================================================================= -->
-  @if (vistaActual() === 'lista') {
+  @if (vistaActual() === 'lista' && detalleCita()) {
+    <section class="mx-auto max-w-2xl space-y-4 rounded-2xl bg-white p-6">
+      <h1 class="text-xl font-bold">Videoconsulta</h1>
+      @if (cargandoAcceso()) { <p role="status">Comprobando acceso…</p> }
+      @if (acceso(); as cita) {
+        <p>{{ cita.paciente }} · {{ cita.fecha }} · {{ cita.hora_inicio }}–{{ cita.hora_fin }}</p>
+        <p>{{ estadoAcceso[cita.acceso] }}</p>
+        <button type="button" class="rounded-lg bg-[#002d62] px-4 py-2 text-white"
+                [disabled]="cargandoAcceso()" (click)="revisarCita(cita.id_cita, cita.acceso === 'DISPONIBLE')">
+          {{ cita.acceso === 'DISPONIBLE' ? 'Iniciar videoconsulta' : 'Comprobar acceso' }}
+        </button>
+      }
+      @if (errorAcceso()) { <p role="alert">{{ errorAcceso() }}</p> }
+      <button type="button" class="block underline" [disabled]="cargandoAcceso()" (click)="volverAlListado()">Volver al listado</button>
+    </section>
+  } @else if (vistaActual() === 'lista') {
     <div class="max-w-7xl mx-auto space-y-6">
 
       <!-- ENCABEZADO PRINCIPAL DE TELECONSULTAS -->
@@ -212,7 +227,7 @@
                 <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs sm:text-sm text-slate-500 font-medium">
                   <span class="flex items-center gap-1">
                     <span class="material-symbols-outlined text-[16px] text-slate-400">person</span>
-                    <span>{{ item.edad }} años · {{ item.genero }}</span>
+                    <span>{{ item.edad == null ? 'Edad sin datos' : item.edad + ' años' }} · {{ item.genero }}</span>
                   </span>
                   <span class="flex items-center gap-1">
                     <span class="material-symbols-outlined text-[16px] text-slate-400">badge</span>
@@ -337,7 +352,7 @@
           <!-- Datos Principales del Paciente -->
           <div>
             <h1 class="text-base sm:text-xl font-extrabold text-slate-900 leading-tight tracking-tight">
-              {{ paciente().nombre }} · {{ paciente().edad }} años · {{ paciente().hce }}
+              {{ paciente().nombre }} · {{ paciente().edad == null ? 'Edad sin datos' : paciente().edad + ' años' }} · {{ paciente().hce }}
             </h1>
             <p class="text-xs sm:text-sm text-slate-500 font-semibold mt-0.5">
               {{ paciente().subtitulo }}

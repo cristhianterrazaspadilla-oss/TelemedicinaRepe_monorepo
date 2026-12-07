@@ -2,7 +2,6 @@
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from sqlalchemy.orm import Session
-from starlette.concurrency import run_in_threadpool
 
 from app.core.database import get_db
 
@@ -16,8 +15,7 @@ from .groq_client import (
 )
 from .interpretation_schemas import InterpretRequest, InterpretResponse
 from .interpretation_service import interpret
-from .transcription_client import get_transcription_provider
-from .transcription_service import transcribe
+from app.core.audio_transcription import get_transcription_provider, transcribe_upload
 
 router = APIRouter(prefix="/analytics/reportes", tags=["CU22 Reportes / CU27 Exportación"])
 
@@ -84,18 +82,4 @@ async def transcribir(
     clinic_id: int = Depends(require_report_admin),
     provider=Depends(get_transcription_provider),
 ) -> dict[str, str]:
-    # clinic_id is resolved by the existing ADMIN dependency; no client scope is accepted.
-    form = await request.form()
-    if set(form.keys()) != {"audio"} or len(form.getlist("audio")) != 1:
-        audio.file.close()
-        raise HTTPException(422, "Envía únicamente el archivo de audio.")
-    try:
-        return await run_in_threadpool(transcribe, audio, provider)
-    except ProviderRateLimited as exc:
-        raise HTTPException(429, "Límite temporal de transcripción. Intenta más tarde.") from exc
-    except ProviderTimeout as exc:
-        raise HTTPException(504, "La transcripción tardó demasiado. Escribe la solicitud manualmente.") from exc
-    except ProviderInvalid as exc:
-        raise HTTPException(502, "La transcripción no produjo texto válido. Reintenta o escribe la solicitud.") from exc
-    except ProviderUnavailable as exc:
-        raise HTTPException(503, "Transcripción no disponible. Escribe la solicitud manualmente.") from exc
+    return await transcribe_upload(request, audio, provider)

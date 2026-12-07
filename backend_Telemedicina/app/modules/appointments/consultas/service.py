@@ -282,6 +282,45 @@ def obtener_cita_por_id(
     return cita
 
 
+def alcance_listado_citas(db, query, tenant_id, current_user):
+    if tenant_id is not None:
+        query = query.filter(Cita.id_clinica == tenant_id, Paciente.id_clinica == tenant_id)
+    if tenant_id is None or current_user is None:
+        return query
+    rol = verificar_rol_citas(db, current_user, tenant_id)
+    if rol == "MEDICO":
+        id_medico = _id_medico_propio(db, current_user, tenant_id)
+        return query.filter(Cita.id_medico == id_medico) if id_medico else query.filter(False)
+    if rol == "PACIENTE":
+        return query.filter(Paciente.id_usuario == current_user.id_usuario)
+    return query
+
+
+def resumir_citas(
+    db: Session, user: Usuario, tenant_id: int, *, fecha: date | None, desde: datetime | None,
+    estado: str | None, offset: int, limite: int,
+):
+    stmt = alcance_listado_citas(
+        db, select(Cita).join(Cita.paciente).join(Cita.medico).options(
+            joinedload(Cita.medico).joinedload(Medico.usuario), joinedload(Cita.especialidad),
+        ), tenant_id, user,
+    )
+    if fecha:
+        stmt = stmt.where(Cita.fecha_cita == fecha)
+    if desde:
+        stmt = stmt.where(or_(
+            Cita.fecha_cita > desde.date(),
+            (Cita.fecha_cita == desde.date()) & (Cita.hora_inicio >= desde.strftime("%H:%M")),
+        ))
+    if estado:
+        stmt = stmt.where(Cita.estado == estado)
+    elif desde:
+        stmt = stmt.where(Cita.estado.in_(("PENDIENTE", "CONFIRMADA")))
+    return db.scalars(
+        stmt.order_by(Cita.fecha_cita, Cita.hora_inicio, Cita.id_cita).offset(offset).limit(limite)
+    ).all()
+
+
 def listar_citas(
     db: Session,
     q: Optional[str] = None,
@@ -307,17 +346,7 @@ def listar_citas(
             joinedload(Cita.especialidad),
         )
     )
-    if tenant_id is not None:
-        query = query.filter(Cita.id_clinica == tenant_id, Paciente.id_clinica == tenant_id)
-    if tenant_id is not None and current_user is not None:
-        rol = verificar_rol_citas(db, current_user, tenant_id)
-        if rol == "MEDICO":
-            id_medico_propio = _id_medico_propio(db, current_user, tenant_id)
-            if id_medico_propio is None:
-                return CitaListResponse(total=0, page=page, page_size=page_size, items=[])
-            query = query.filter(Cita.id_medico == id_medico_propio)
-        elif rol == "PACIENTE":
-            query = query.filter(Paciente.id_usuario == current_user.id_usuario)
+    query = alcance_listado_citas(db, query, tenant_id, current_user)
 
     if q and q.strip():
         search = f"%{q.strip()}%"

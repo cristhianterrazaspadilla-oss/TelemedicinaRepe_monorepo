@@ -1,4 +1,7 @@
-import { Component, OnInit, OnDestroy, signal, computed, inject, ViewChild, ElementRef, effect } from '@angular/core';
+import { combineLatest, distinctUntilChanged, map, Subject, takeUntil } from 'rxjs';
+import { AccesoTeleconsulta, ESTADO_ACCESO, TeleconsultaAccesoService } from '../../../core/services/teleconsulta-acceso.service';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { Component, OnInit, OnDestroy, DestroyRef, signal, computed, inject, ViewChild, ElementRef, effect } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { HttpClient } from '@angular/common/http';
@@ -51,7 +54,7 @@ export interface TeleconsultaDoctorItem {
   idPaciente: number;
   nombrePaciente: string;
   inicialesPaciente: string;
-  edad: number;
+  edad: number | null;
   genero: string;
   ci: string;
   hce: string;
@@ -68,7 +71,7 @@ export interface TeleconsultaDoctorItem {
     presion: string;
     presionUnidad: string;
     presionNivel: string;
-    frecuenciaCardiaca: number;
+    frecuenciaCardiaca: number | string;
     frecuenciaUnidad: string;
     frecuenciaNivel: string;
     peso: string;
@@ -162,121 +165,16 @@ export class ConsultaVirtualComponent implements OnInit, OnDestroy {
   readonly cargandoLista = signal<boolean>(false);
 
   // Lista de teleconsultas del doctor (con datos independientes y listos para atender)
-  readonly teleconsultasLista = signal<TeleconsultaDoctorItem[]>([
-    {
-      idCita: 42,
-      idPaciente: 16,
-      nombrePaciente: 'Mateo Valdez Quiroga',
-      inicialesPaciente: 'MV',
-      edad: 34,
-      genero: 'Masculino',
-      ci: '8472910',
-      hce: 'HCE-2026-000016',
-      correoPaciente: 'paciente@telemedicina.com',
-      telefonoPaciente: '+591 70012345',
-      fecha: 'Hoy, 31 de Octubre',
-      horario: '10:30 - 11:15',
-      fichaCodigo: 'FICHA CAR-014',
-      especialidad: 'Cardiología',
-      motivo: 'Control cardiovascular y seguimiento de tratamiento',
-      estado: 'EN_ESPERA',
-      alergia: 'Ninguna conocida',
-      signosVitales: {
-        presion: '130/85',
-        presionUnidad: 'mmHg',
-        presionNivel: 'Normal',
-        frecuenciaCardiaca: 74,
-        frecuenciaUnidad: 'lpm',
-        frecuenciaNivel: 'Normal',
-        peso: '70,5',
-        pesoUnidad: 'kg',
-        pesoNivel: 'Normal'
-      },
-      diagnosticos: [
-        { codigo: 'I10', descripcion: 'Hipertensión esencial (primaria)', principal: true }
-      ],
-      motivoYEvolucion: 'Paciente Mateo Valdez acude a control de rutina para seguimiento cardiovascular. Manifiesta buena adherencia terapéutica y ausencia de molestias agudas.',
-      examenFisico: 'Paciente lúcido, hidratado y normocoloreado. Sin signos de dificultad respiratoria ni soplos cardíacos audibles.',
-      planTratamiento: 'Continuar Losartán 50mg cada 12 hrs. Dieta hiposódica, hidratación abundante y caminata diaria 30 min.',
-      pacienteEnEspera: true
-    },
-    {
-      idCita: 43,
-      idPaciente: 4,
-      nombrePaciente: 'Ana Gutiérrez',
-      inicialesPaciente: 'AG',
-      edad: 42,
-      genero: 'Femenino',
-      ci: '2222222',
-      hce: 'HCE-2026-000022',
-      correoPaciente: 'paciente.ana@telemedicina.com',
-      telefonoPaciente: '+591 71234567',
-      fecha: 'Hoy, 31 de Octubre',
-      horario: '11:30 - 12:15',
-      fichaCodigo: 'FICHA CAR-015',
-      especialidad: 'Cardiología',
-      motivo: 'Control de hipertensión arterial y cefalea matutina',
-      estado: 'PROGRAMADA',
-      alergia: 'Penicilina',
-      signosVitales: {
-        presion: '138/88',
-        presionUnidad: 'mmHg',
-        presionNivel: 'Alto',
-        frecuenciaCardiaca: 78,
-        frecuenciaUnidad: 'lpm',
-        frecuenciaNivel: 'Normal',
-        peso: '68,4',
-        pesoUnidad: 'kg',
-        pesoNivel: 'Normal'
-      },
-      diagnosticos: [
-        { codigo: 'I10', descripcion: 'Hipertensión esencial (primaria)', principal: true }
-      ],
-      motivoYEvolucion: 'Refiere cefalea leve matutina. Adherente al tratamiento. PA autoreportada 138/88, sin edemas.',
-      examenFisico: 'Lúcida, orientada, buena coloración. Sin signos de dificultad respiratoria.',
-      planTratamiento: 'Mantener Losartán 50 mg. Control en 3 meses.',
-      pacienteEnEspera: false
-    },
-    {
-      idCita: 44,
-      idPaciente: 3,
-      nombrePaciente: 'Carlos Mamani Choque',
-      inicialesPaciente: 'CM',
-      edad: 29,
-      genero: 'Masculino',
-      ci: '1111111',
-      hce: 'HCE-2026-000003',
-      correoPaciente: 'paciente.carlos@telemedicina.com',
-      telefonoPaciente: '+591 73456789',
-      fecha: 'Hoy, 31 de Octubre',
-      horario: '15:00 - 15:45',
-      fichaCodigo: 'FICHA MED-008',
-      especialidad: 'Medicina General',
-      motivo: 'Evaluación médica preventiva y revisión de analítica',
-      estado: 'PROGRAMADA',
-      alergia: 'Sulfas',
-      signosVitales: {
-        presion: '120/80',
-        presionUnidad: 'mmHg',
-        presionNivel: 'Normal',
-        frecuenciaCardiaca: 70,
-        frecuenciaUnidad: 'lpm',
-        frecuenciaNivel: 'Normal',
-        peso: '74,0',
-        pesoUnidad: 'kg',
-        pesoNivel: 'Normal'
-      },
-      diagnosticos: [
-        { codigo: 'Z00.0', descripcion: 'Examen médico general de rutina', principal: true }
-      ],
-      motivoYEvolucion: 'Chequeo preventivo de rutina. Refiere hábitos saludables y ejercicio regular.',
-      examenFisico: 'Buen estado nutricional y general. Tórax simétrico, abdomen blando no doloroso.',
-      planTratamiento: 'Solicitud de perfil lipídico y glicemia en ayunas. Control de resultados la próxima semana.',
-      pacienteEnEspera: false
-    }
-  ]);
+  readonly teleconsultasLista = signal<TeleconsultaDoctorItem[]>([]);
+  private readonly accesoService = inject(TeleconsultaAccesoService);
+  private readonly cambioCita = new Subject<void>();
+  private readonly destroyRef = inject(DestroyRef);
+  readonly acceso = signal<AccesoTeleconsulta | null>(null);
+  readonly detalleCita = signal(false);
+  readonly cargandoAcceso = signal(false);
+  readonly errorAcceso = signal('');
+  readonly estadoAcceso = ESTADO_ACCESO;
 
-  // Teleconsulta activa seleccionada
   readonly consultaActiva = signal<TeleconsultaDoctorItem | null>(null);
 
   // Computed: Teleconsultas filtradas por término y pestaña
@@ -328,7 +226,7 @@ export class ConsultaVirtualComponent implements OnInit, OnDestroy {
   // Datos dinámicos del Paciente en atención en la llamada activa
   readonly paciente = signal({
     nombre: 'Mateo Valdez Quiroga',
-    edad: 34,
+    edad: null as number | null,
     hce: 'HCE-2026-000016',
     subtitulo: 'Control cardiovascular · FICHA CAR-014',
     alergia: 'Ninguna conocida',
@@ -340,7 +238,7 @@ export class ConsultaVirtualComponent implements OnInit, OnDestroy {
     presion: '130/85',
     presionUnidad: 'mmHg',
     presionNivel: 'Normal',
-    frecuenciaCardiaca: 74,
+    frecuenciaCardiaca: '—' as string | number,
     frecuenciaUnidad: 'lpm',
     frecuenciaNivel: 'Normal',
     peso: '70,5',
@@ -482,87 +380,46 @@ export class ConsultaVirtualComponent implements OnInit, OnDestroy {
   private streamPantallaDoctor?: MediaStream;
 
   ngOnInit(): void {
-    // 1. Cargar citas reales desde el backend para sincronizar si existen
-    this.cargarTeleconsultasBackend();
-
-    // 2. Verificar si se pasó un parámetro idCita o id en la ruta
-    const idCitaParam = this.route.snapshot.queryParamMap.get('idCita') ||
-                        this.route.snapshot.paramMap.get('id');
-
-    if (idCitaParam) {
-      const encontrada = this.teleconsultasLista().find(
-        (t) => String(t.idCita) === String(idCitaParam)
-      );
-      if (encontrada) {
-        this.seleccionarTeleconsulta(encontrada);
-      }
-    }
+    combineLatest([this.route.paramMap, this.route.queryParamMap]).pipe(
+      map(([params, query]) => params.get('id') ?? query.get('idCita')),
+      distinctUntilChanged(),
+      takeUntilDestroyed(this.destroyRef),
+    ).subscribe((id) => {
+      this.cambioCita.next();
+      this.liberarSala();
+      this.cargandoAcceso.set(false);
+      this.acceso.set(null);
+      if (id) this.revisarCita(Number(id));
+      else this.volverAlListado();
+    });
   }
 
   ngOnDestroy(): void {
+    this.liberarSala();
+  }
+
+  private liberarSala(): void {
+    if (!this.enLlamada()) return;
     this.detenerTemporizador();
     this.detenerCamaraDoctor();
     this.detenerCompartirPantalla();
     this.chatService.detenerPresenciaDoctor();
+    this.enLlamada.set(false);
+    this.consultaActiva.set(null);
+    this.vistaActual.set('lista');
   }
 
   cargarTeleconsultasBackend(): void {
     this.cargandoLista.set(true);
     this.appointmentService.listarCitas(undefined, undefined, undefined, undefined, undefined, 1, 50).subscribe({
       next: (res) => {
-        if (res && res.items && res.items.length > 0) {
-          const citasTele = res.items.filter(
-            (c) => (c.tipo_consulta || '').toUpperCase() === 'TELEMEDICINA' ||
-                   (c.motivo || '').toLowerCase().includes('teleconsulta')
-          );
-
-          if (citasTele.length > 0) {
-            const listaActual = [...this.teleconsultasLista()];
-            for (const c of citasTele) {
-              const existe = listaActual.some((item) => String(item.idCita) === String(c.id_cita));
-              if (!existe) {
-                const nombrePac = c.paciente_nombre || 'Paciente';
-                const iniPac = c.paciente_iniciales || this.extraerIniciales(nombrePac);
-                listaActual.push({
-                  idCita: c.id_cita,
-                  idPaciente: c.id_paciente,
-                  nombrePaciente: nombrePac,
-                  inicialesPaciente: iniPac,
-                  edad: 35,
-                  genero: 'No especificado',
-                  ci: c.paciente_ci || 'N/A',
-                  hce: `HCE-2026-0000${c.id_paciente}`,
-                  fecha: c.fecha_cita || 'Hoy',
-                  horario: `${c.hora_inicio || '10:00'} - ${c.hora_fin || '10:45'}`,
-                  fichaCodigo: `FICHA-TEL-00${c.id_cita}`,
-                  especialidad: c.especialidad_nombre || 'Medicina General',
-                  motivo: c.motivo || 'Consulta médica remota',
-                  estado: (c.estado as any) || 'CONFIRMADA',
-                  alergia: 'Ninguna conocida',
-                  signosVitales: {
-                    presion: '120/80',
-                    presionUnidad: 'mmHg',
-                    presionNivel: 'Normal',
-                    frecuenciaCardiaca: 72,
-                    frecuenciaUnidad: 'lpm',
-                    frecuenciaNivel: 'Normal',
-                    peso: '70,0',
-                    pesoUnidad: 'kg',
-                    pesoNivel: 'Normal'
-                  },
-                  diagnosticos: [
-                    { codigo: 'Z00.0', descripcion: 'Examen médico general', principal: true }
-                  ],
-                  motivoYEvolucion: c.motivo || 'Paciente programado para atención virtual.',
-                  examenFisico: 'Evaluación remota general.',
-                  planTratamiento: 'Seguimiento clínico según indicación.',
-                  pacienteEnEspera: c.estado === 'CONFIRMADA'
-                });
-              }
-            }
-            this.teleconsultasLista.set(listaActual);
-          }
-        }
+        const citas = res.items.filter((cita) => ['TELEMEDICINA', 'TELECONSULTA', 'VIRTUAL']
+          .includes((cita.tipo_consulta || '').trim().toUpperCase()));
+        this.teleconsultasLista.set(citas.map((cita) => this.datosSala({
+          id_cita: cita.id_cita, id_paciente: cita.id_paciente, paciente: cita.paciente_nombre || 'Paciente',
+          fecha: cita.fecha_cita, hora_inicio: cita.hora_inicio, hora_fin: cita.hora_fin ?? null,
+          estado: cita.estado, especialidad: cita.especialidad_nombre || null,
+        })));
         this.cargandoLista.set(false);
       },
       error: () => {
@@ -572,14 +429,67 @@ export class ConsultaVirtualComponent implements OnInit, OnDestroy {
   }
 
   seleccionarTeleconsulta(item: TeleconsultaDoctorItem): void {
-    // Si la consulta había finalizado antes y el doctor vuelve a entrar, restaurar estado limpio como al inicio
-    if (item.estado === 'COMPLETADA') {
-      item = { ...item, estado: 'EN_ESPERA', pacienteEnEspera: true };
-      this.teleconsultasLista.update((lista) =>
-        lista.map((t) => (t.idCita === item.idCita ? item : t))
-      );
-    }
+    this.revisarCita(Number(item.idCita));
+  }
 
+  revisarCita(id: number, iniciar = false): void {
+    if (this.cargandoAcceso()) return;
+    this.detalleCita.set(true);
+    this.errorAcceso.set('');
+    if (!Number.isSafeInteger(id) || id < 1) {
+      this.errorAcceso.set('Selecciona una cita virtual válida.');
+      return;
+    }
+    this.cargandoAcceso.set(true);
+    this.accesoService.consultar(id).pipe(takeUntil(this.cambioCita), takeUntilDestroyed(this.destroyRef)).subscribe({
+      next: (cita) => {
+        this.acceso.set(cita);
+        if (!iniciar || cita.acceso !== 'DISPONIBLE' || cita.rol !== 'MEDICO') {
+          this.cargandoAcceso.set(false);
+          return;
+        }
+        this.accesoService.entrar(cita.id_cita, 'DOCTOR').pipe(takeUntil(this.cambioCita), takeUntilDestroyed(this.destroyRef)).subscribe({
+          next: () => {
+            this.cargandoAcceso.set(false);
+            this.abrirSala(this.datosSala(cita));
+          },
+          error: () => this.accesoFallido('No se pudo iniciar. Vuelve a comprobar el acceso.'),
+        });
+      },
+      error: () => this.accesoFallido('La videoconsulta no está disponible en esta sesión.'),
+    });
+  }
+
+  volverAlListado(): void {
+    this.acceso.set(null);
+    this.detalleCita.set(false);
+    this.cargarTeleconsultasBackend();
+  }
+
+  private accesoFallido(mensaje: string): void {
+    this.cargandoAcceso.set(false);
+    this.errorAcceso.set(mensaje);
+  }
+
+  private datosSala(cita: Pick<AccesoTeleconsulta, 'id_cita' | 'id_paciente' | 'paciente' |
+      'fecha' | 'hora_inicio' | 'hora_fin' | 'estado' | 'especialidad'>): TeleconsultaDoctorItem {
+    return {
+      idCita: cita.id_cita, idPaciente: cita.id_paciente, nombrePaciente: cita.paciente,
+      inicialesPaciente: this.extraerIniciales(cita.paciente), edad: null, genero: 'Sin datos', ci: '', hce: '',
+      fecha: cita.fecha || '', horario: [cita.hora_inicio, cita.hora_fin].filter(Boolean).join(' – '),
+      fichaCodigo: 'Cita ' + cita.id_cita, especialidad: cita.especialidad || '', motivo: 'Videoconsulta',
+      estado: cita.estado === 'CANCELADA' || cita.estado === 'COMPLETADA' ? cita.estado : 'PROGRAMADA',
+      alergia: 'Sin datos en esta vista',
+      signosVitales: {
+        presion: '—', presionUnidad: '', presionNivel: 'Sin datos',
+        frecuenciaCardiaca: '—', frecuenciaUnidad: '', frecuenciaNivel: 'Sin datos',
+        peso: '—', pesoUnidad: '', pesoNivel: 'Sin datos',
+      },
+      diagnosticos: [], motivoYEvolucion: '', examenFisico: '', planTratamiento: '',
+    };
+  }
+
+  private abrirSala(item: TeleconsultaDoctorItem): void {
     this.consultaActiva.set(item);
     this.pacienteEstabaConectado = false;
 
@@ -615,7 +525,6 @@ export class ConsultaVirtualComponent implements OnInit, OnDestroy {
     this.pestanaActiva.set('notas');
 
     // Iniciar o aislar la sesión de chat por idCita limpia
-    this.chatService.limpiarHistorial(false);
     this.chatService.iniciarSesion(item.idCita, item.nombrePaciente);
 
     // Notificar presencia del doctor
@@ -1140,8 +1049,13 @@ export class ConsultaVirtualComponent implements OnInit, OnDestroy {
 
   private ejecutarCierreSalaDoctor(pacienteNombre: string, recetaGenerada: RecetaEmitidaResumen | null): void {
     // Notificar al paciente que el médico finalizó la reunión para que su sala también se cierre
-    this.webrtcService.notificarFinConsulta();
-    this.chatService.finalizarConsultaPorDoctor();
+    this.chatService.finalizarConsultaPorDoctor().pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+      next: () => this.cerrarSalaDoctor(pacienteNombre, recetaGenerada),
+      error: () => alert('No se pudo finalizar la sala. Vuelve a intentarlo.'),
+    });
+  }
+
+  private cerrarSalaDoctor(pacienteNombre: string, recetaGenerada: RecetaEmitidaResumen | null): void {
 
     this.detenerCamaraDoctor();
     this.detenerCompartirPantalla();
@@ -1150,11 +1064,12 @@ export class ConsultaVirtualComponent implements OnInit, OnDestroy {
     if (this.videoPacienteRemotoRef?.nativeElement) {
       this.videoPacienteRemotoRef.nativeElement.srcObject = null;
     }
-    this.chatService.limpiarHistorial(true);
+    this.chatService.limpiarHistorial();
 
     this.enLlamada.set(false);
     this.consultaActiva.set(null);
     this.vistaActual.set('lista');
+    this.volverAlListado();
 
     if (recetaGenerada) {
       this.recetaEmitidaModal.set({ ...recetaGenerada });
@@ -1218,7 +1133,8 @@ export class ConsultaVirtualComponent implements OnInit, OnDestroy {
     }, 80);
 
     const activa = this.consultaActiva();
-    const idCita = activa ? activa.idCita : 42;
+    if (!activa) return;
+    const idCita = activa.idCita;
     await this.webrtcService.iniciarP2P(idCita, 'DOCTOR', this.streamCamaraDoctor);
   }
 

@@ -54,20 +54,33 @@ def test_cu37_cu15_http_access_and_signaling(actors, postgres, monkeypatch):
 
     result = turn(actors, Ana, "¿Tengo una videoconsulta próxima?")
     assert result["fuente"] == "gemini"
-    assert [a["cita_id"] for a in result["acciones"]] == [current, pending, later]
-    assert {a["id"] for a in result["acciones"]} == {"teleconsulta_paciente"}
+    assert len(result["registros"]) == 3 and not result["acciones"]
+    assert "Indica el número" in result["mensaje"]
     assert "Elisamedico1" in result["registros"][0]["titulo"]
     assert "Elisamedico1" not in str(calls[-1])
     assert "Anapaciente1" not in str(calls[-1])
     assert "privad" not in str(calls[-1])
     doctor_result = turn(actors, Elisa, "¿Tengo una videoconsulta ahora?")
-    assert [(a["id"], a["cita_id"]) for a in doctor_result["acciones"]] == [("teleconsulta_medico", current)]
+    assert doctor_result["mensaje"].startswith("Sí") and not doctor_result["acciones"]
     assert "Anapaciente1" in doctor_result["registros"][0]["titulo"]
+    opened = turn(actors, Elisa, "Abre mi videoconsulta", doctor_result["contexto"])
+    assert [(a["id"], a["cita_id"]) for a in opened["acciones"]] == [("teleconsulta_medico", current)]
     monkeypatch.setattr(conversational_ai, "select_guides", lambda *_: None)
     fallback = turn(actors, Ana, "¿Y cómo entro?", result["contexto"])
-    assert fallback["fuente"] == "estatica"
-    assert [a["cita_id"] for a in fallback["acciones"]] == [current, pending, later]
-    assert [a["cita_id"] for a in turn(actors, Ana, "¿Ya puedo entrar?", result["contexto"])["acciones"]] == [current]
+    assert fallback["fuente"] == "estatica" and not fallback["acciones"]
+    assert "Cuál" in fallback["mensaje"]
+    first = turn(actors, Ana, "La primera", fallback["contexto"])
+    assert [a["cita_id"] for a in first["acciones"]] == [current]
+    assert "No hay presencia reciente" in first["mensaje"]
+    second = turn(actors, Ana, "La segunda", fallback["contexto"])
+    assert not second["acciones"] and "pendiente" in second["mensaje"]
+    third = turn(actors, Ana, "La tercera", result["contexto"])
+    assert not third["acciones"] and third["mensaje"].startswith("Sí")
+    future = turn(actors, Ana, "¿Ya puedo entrar?", third["contexto"])
+    assert not future["acciones"] and "comenzar el horario" in future["mensaje"]
+    assert "médico está conectado" not in future["mensaje"]
+    direct = turn(actors, Elisa, "Abre mi videoconsulta")
+    assert len(direct["registros"]) == 3 and "Cuál" in direct["mensaje"]
     assert not turn(actors, Mario, "¿Ya puedo entrar?", result["contexto"])["registros"]
     assert not turn(actors, Pedro, "¿Tengo una videoconsulta próxima?")["registros"]
     assert not turn(actors, Ana, "¿Cómo funciona una videoconsulta?")["registros"]
@@ -85,6 +98,10 @@ def test_cu37_cu15_http_access_and_signaling(actors, postgres, monkeypatch):
     assert presence(Ana, pending, "PACIENTE").status_code == 409
     assert http(Elisa, "POST", current, "webrtc/signal", json=signal).status_code == 409
     assert presence(Elisa, current, "DOCTOR").status_code == 200
+    ready = turn(actors, Ana, "¿Ya puedo entrar?", first["contexto"])
+    assert "El médico está conectado a esta sala." in ready["mensaje"]
+    assert ready["acciones"][0]["cita_id"] == current
+    assert set(ready["acciones"][0]) == {"tipo", "id", "etiqueta", "filtros", "cita_id"}
     assert presence(Ana, current, "PACIENTE").json()["estado"] == "EN_CURSO"
     assert http(Elisa, "POST", current, "webrtc/signal", json=signal).status_code == 200
     assert http(Ana, "GET", current, "webrtc/signal?para=PACIENTE").json()[0]["tipo"] == "OFFER"
@@ -95,6 +112,12 @@ def test_cu37_cu15_http_access_and_signaling(actors, postgres, monkeypatch):
     assert presence(Elisa, current, "FINALIZAR", False).json()["estado"] == "FINALIZADA"
     assert http(Ana, "GET", current, "presencia").json()["estado"] == "FINALIZADA"
     assert http(Ana, "GET", current).json()["acceso"] == "FINALIZADA"
+    closed = turn(actors, Ana, "¿Ya puedo entrar?", first["contexto"])
+    assert "ya finalizó" in closed["mensaje"] and not closed["acciones"]
+    next_ones = turn(actors, Ana, "¿Tengo una videoconsulta próxima?")
+    assert [row["hora"] for row in next_ones["registros"]] == ["10:30", "11:30"]
+    off = turn(actors, Ana, "¿Tengo una videoconsulta el 20 de febrero de 2027?")
+    assert not off["registros"] and "No encontré" in off["mensaje"]
     assert presence(Ana, current, "PACIENTE").status_code == 409
     with Session(postgres) as db, db.begin():
         db.get(Cita, later).estado = "CANCELADA"

@@ -8,6 +8,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { AuthService } from '../../../core/services/auth.service';
 import { TenantService } from '../../../core/services/tenant.service';
+import { MicrophoneActivity } from '../../../core/services/microphone-activity.service';
+import { VoiceCaptureService } from '../../../core/services/voice-capture.service';
 import { TokenService } from '../../../core/services/token.service';
 import { AssistantApi, Booking, HelpReply, Slot } from './assistant-api';
 import { AssistantPanel } from './assistant-panel';
@@ -18,7 +20,7 @@ const helpReply = (overrides: Partial<HelpReply> = {}): HelpReply => ({
   acciones: [], tiene_mas: false, puede_reservar: true, contexto: null, ...overrides,
 });
 
-async function openBookingPanel(openDraft = true, welcome: Partial<HelpReply> = {}) {
+async function openBookingPanel(openDraft = true, welcome: Partial<HelpReply> = {}, clinicId = () => 2) {
   await TestBed.configureTestingModule({
     imports: [AssistantPanel],
     providers: [
@@ -27,7 +29,7 @@ async function openBookingPanel(openDraft = true, welcome: Partial<HelpReply> = 
         isAuthenticated: () => true, currentUser: () => ({ id_usuario: 12 }), isPaciente: () => true,
       } },
       { provide: TenantService, useValue: {
-        selectedTenantId: () => 2, clinicaId: () => 2, currentTenant: () => ({ rol: 'PACIENTE' }),
+        selectedTenantId: clinicId, clinicaId: clinicId, currentTenant: () => ({ rol: 'PACIENTE' }),
         isClinicaActiva: () => true,
       } },
     ],
@@ -215,6 +217,145 @@ describe('Panel de ayuda y reservas', () => {
     click('Retomar reserva');
     request('GET', '/reservas/draft').flush(booking);
     http.expectNone((req) => req.method === 'DELETE' || req.url.endsWith('/confirmar'));
+    http.verify();
+  });
+
+  it.each(['Ayuda', 'Reservar'])('dicta en %s, conserva el texto y solo envía al pulsar Enviar', async (mode) => {
+    const { fixture, root, http, request, click } = await openBookingPanel(mode === 'Reservar');
+    const capture = fixture.debugElement.injector.get(VoiceCaptureService);
+    const start = vi.spyOn(capture, 'start').mockResolvedValue();
+    const stop = vi.spyOn(capture, 'stop').mockResolvedValue({
+      blob: new Blob(['audio ficticio'], { type: 'audio/webm' }), filename: 'dictado.webm',
+    });
+    const input = root.querySelector<HTMLInputElement>('input[name=message]')!;
+    const edit = (text: string) => {
+      input.value = text;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      fixture.detectChanges();
+    };
+    edit('Por favor,');
+    root.querySelector<HTMLButtonElement>('[aria-label="Iniciar dictado"]')!.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(start).toHaveBeenCalledOnce();
+    expect(root.textContent).toContain('Grabando en español');
+    click('Detener');
+    await fixture.whenStable();
+    expect(stop).toHaveBeenCalledOnce();
+    const tx = request('POST', '/transcribir');
+    expect([...tx.request.body.keys()]).toEqual(['audio']);
+    http.expectNone((req) => req.url.endsWith('/ayuda') || req.url.endsWith('/mensaje') || req.url.endsWith('/confirmar'));
+    edit('Texto editado:');
+    tx.flush({ texto: mode === 'Reservar' ? 'Confirma la reserva' : 'mis documentos' });
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const text = mode === 'Reservar' ? 'Texto editado: Confirma la reserva' : 'Texto editado: mis documentos';
+    expect(input.value).toBe(text);
+    http.expectNone((req) => req.url.endsWith('/ayuda') || req.url.endsWith('/mensaje') || req.url.endsWith('/confirmar'));
+    edit(mode === 'Ayuda' ? text + ' recientes' : 'Confirma la reserva');
+    const submit = root.querySelector<HTMLButtonElement>('.composer button[type="submit"]')!;
+    submit.click();
+    fixture.detectChanges();
+    if (mode === 'Reservar') {
+      const turn = request('POST', '/reservas/draft/mensaje');
+      expect(turn.request.body).toEqual({ mensaje: 'Confirma la reserva', revision: 3 });
+      turn.flush({ id: 'draft', estado: 'RECOPILANDO', revision: 4, resultado: null });
+    } else {
+      const turn = request('POST', '/ayuda');
+      expect(turn.request.body.mensaje).toBe(text + ' recientes');
+      turn.flush(helpReply());
+    }
+    http.expectNone((req) => req.url.endsWith('/confirmar'));
+    http.verify();
+  });
+
+  it('cancela una transcripción pendiente, bloquea la captura en llamada y conserva el teclado', async () => {
+    const { fixture, root, http, request, click, send } = await openBookingPanel(false);
+    const capture = fixture.debugElement.injector.get(VoiceCaptureService);
+    const microphone = TestBed.inject(MicrophoneActivity);
+    const start = vi.spyOn(capture, 'start').mockResolvedValue();
+    const cancel = vi.spyOn(capture, 'cancel');
+    vi.spyOn(capture, 'stop').mockResolvedValue({ blob: new Blob(['test']), filename: 'dictado.wav' });
+    const mic = () => root.querySelector<HTMLButtonElement>('[aria-label="Iniciar dictado"]')!;
+    mic().click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    click('Detener');
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const pending = request('POST', '/transcribir');
+    click('Cancelar dictado');
+    expect(pending.cancelled).toBe(true);
+    expect(cancel).toHaveBeenCalled();
+    expect(root.querySelector<HTMLInputElement>('input[name=message]')!.value).toBe('');
+    microphone.enterCall();
+    fixture.detectChanges();
+    expect(mic().disabled).toBe(true);
+    expect(start).toHaveBeenCalledOnce();
+    await send('Texto por teclado');
+    request('POST', '/ayuda').flush(helpReply());
+    microphone.leaveCall();
+    http.verify();
+  });
+
+  it('descarta un permiso tardío al cerrar y un resultado tardío al cambiar de clínica', async () => {
+    const clinic = signal(2);
+    const { fixture, root, request, click } = await openBookingPanel(false, {}, clinic);
+    const capture = fixture.debugElement.injector.get(VoiceCaptureService);
+    let permit!: () => void;
+    vi.spyOn(capture, 'start').mockImplementationOnce(() => new Promise<void>((resolve) => { permit = resolve; }))
+      .mockResolvedValue(undefined);
+    vi.spyOn(capture, 'stop').mockResolvedValue({ blob: new Blob(['audio']), filename: 'dictado.wav' });
+    const mic = () => root.querySelector<HTMLButtonElement>('[aria-label="Iniciar dictado"]')!;
+    mic().click();
+    fixture.detectChanges();
+    expect(root.textContent).toContain('Solicitando acceso al micrófono');
+    click('Cerrar');
+    permit();
+    await fixture.whenStable();
+    click('Asistente');
+    expect(mic().disabled).toBe(false);
+    mic().click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    click('Detener');
+    await fixture.whenStable();
+    const tx = request('POST', '/transcribir');
+    clinic.set(3);
+    fixture.detectChanges();
+    expect(tx.cancelled).toBe(true);
+    click('Asistente');
+    request('POST', '/ayuda').flush(helpReply());
+    fixture.detectChanges();
+    expect(root.querySelector<HTMLInputElement>('input[name=message]')!.value).toBe('');
+  });
+
+  it('muestra errores en el micrófono, silencio y red sin generar una consulta', async () => {
+    const { fixture, root, http, request, click } = await openBookingPanel(false);
+    const capture = fixture.debugElement.injector.get(VoiceCaptureService);
+    vi.spyOn(capture, 'start').mockRejectedValueOnce(new Error('Permiso de micrófono denegado.'))
+      .mockResolvedValue(undefined);
+    vi.spyOn(capture, 'stop').mockRejectedValueOnce(new Error('No se detectó voz.'))
+      .mockResolvedValue({ blob: new Blob(['test']), filename: 'dictado.wav' });
+    const begin = async () => {
+      root.querySelector<HTMLButtonElement>('[aria-label="Iniciar dictado"]')!.click();
+      await fixture.whenStable();
+      fixture.detectChanges();
+    };
+    await begin();
+    expect(root.textContent).toContain('Permiso de micrófono denegado');
+    await begin();
+    click('Detener');
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(root.textContent).toContain('No se detectó voz');
+    await begin();
+    click('Detener');
+    await fixture.whenStable();
+    request('POST', '/transcribir').error(new ProgressEvent('error'));
+    fixture.detectChanges();
+    expect(root.textContent).toContain('No se pudo transcribir');
+    http.expectNone((req) => req.url.endsWith('/ayuda') || req.url.endsWith('/mensaje'));
     http.verify();
   });
 

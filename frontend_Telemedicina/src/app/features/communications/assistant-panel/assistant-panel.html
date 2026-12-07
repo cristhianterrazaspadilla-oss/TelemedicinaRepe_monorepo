@@ -106,13 +106,40 @@
           </div>
         }
         @if (mode() === 'help' || !booking()?.resultado) {
+          @if (voiceState() !== 'idle' || voiceNotice() || microphone.inCall()) {
+            <div class="flex flex-wrap items-center gap-2 border-t border-slate-200 px-3 pt-2 text-sm">
+              <p role="status" class="flex-1">
+                @switch (voiceState()) {
+                  @case ('requesting') { Solicitando acceso al micrófono… }
+                  @case ('recording') { Grabando en español · Hasta 30 segundos. }
+                  @case ('transcribing') { Transcribiendo… }
+                  @default { {{ voiceNotice() || 'Dictado pausado durante la videoconsulta.' }} }
+                }
+              </p>
+              @if (voiceState() === 'recording') {
+                <button type="button" class="control underline" (click)="stopVoice()">Detener</button>
+              }
+              @if (voiceState() !== 'idle') {
+                <button type="button" class="control underline" (click)="cancelVoice()">Cancelar dictado</button>
+              }
+            </div>
+          }
           <form class="composer flex gap-2 border-t border-slate-200 p-3" (ngSubmit)="send()">
             <input #composer name="message" aria-label="Mensaje" placeholder="Escribe tu mensaje" maxlength="500"
                    class="min-w-0 flex-1 rounded-lg border border-slate-400 px-2 py-2"
                    autocomplete="off" [(ngModel)]="message" />
+            <button type="button" class="control rounded-lg border border-slate-400 px-2 disabled:opacity-60"
+                    aria-label="Iniciar dictado" title="Dictar en español"
+                    aria-describedby="assistant-dictation-info"
+                    [disabled]="busy() || voiceState() !== 'idle' || microphone.inCall()" (click)="startVoice()">
+              <span aria-hidden="true" class="material-symbols-outlined align-middle">mic</span>
+            </button>
             <button class="rounded-lg bg-sky-800 px-3 py-2 font-semibold text-white disabled:opacity-60"
                     type="submit" [disabled]="busy() || !message.trim()">Enviar</button>
           </form>
+          <p id="assistant-dictation-info" class="px-3 pb-2 text-xs text-slate-600">
+            Al detener, el audio se procesa con Groq. Revisa el texto antes de enviarlo.
+          </p>
         }
       </section>
     }

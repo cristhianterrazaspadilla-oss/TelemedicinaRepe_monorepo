@@ -105,6 +105,12 @@ export class AssistantApi {
     return this.http.post<HelpReply>(this.base + '/ayuda', { pantalla, ...turn });
   }
 
+  transcribe(audio: Blob, filename: string) {
+    const body = new FormData();
+    body.append('audio', audio, filename);
+    return this.http.post<{ texto: string }>(this.base + '/transcribir', body);
+  }
+
   start() {
     return this.http.post<Booking>(this.base + '/reservas', {});
   }

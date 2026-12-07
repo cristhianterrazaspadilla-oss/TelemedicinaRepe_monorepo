@@ -79,6 +79,8 @@ class QueryContext(BaseModel):
     operacion: Operation
     filtros: QueryFilters
     solo_actual: bool = False
+    citas_video: list[int] = Field(default_factory=list, max_length=8)
+    elegir_para_acceder: bool = False
     offset: int = Field(default=0, ge=0, le=40)
     por_aclarar: list[Literal["fecha", "estado"]] = Field(default_factory=list, max_length=2)
 

@@ -1,13 +1,15 @@
-import { afterNextRender, Component, computed, effect, ElementRef, inject, Injector, signal, untracked, viewChild, viewChildren } from '@angular/core';
+import { afterNextRender, Component, computed, DestroyRef, effect, ElementRef, inject, Injector, signal, untracked, viewChild, viewChildren } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { DatePipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { HttpErrorResponse } from '@angular/common/http';
 import { Router } from '@angular/router';
-import { catchError, finalize, Observable, of, Subscription, switchMap, throwError } from 'rxjs';
+import { catchError, finalize, Observable, of, Subscription, switchMap, take, throwError } from 'rxjs';
 
 import { AuthService } from '../../../core/services/auth.service';
 import { TenantService } from '../../../core/services/tenant.service';
+import { MicrophoneActivity } from '../../../core/services/microphone-activity.service';
+import { VoiceCaptureService } from '../../../core/services/voice-capture.service';
 import { TokenService } from '../../../core/services/token.service';
 import { AssistantApi, Booking, HelpAction, HelpFilters, HelpReply, HelpTurn, Preferences } from './assistant-api';
 import { BookingOptions } from './booking-options';
@@ -24,6 +26,7 @@ interface Message {
 @Component({
   selector: 'app-assistant-panel',
   imports: [DatePipe, FormsModule, HelpGuides, BookingOptions],
+  providers: [VoiceCaptureService],
   templateUrl: './assistant-panel.html',
   styleUrl: './assistant-panel.css',
 })
@@ -33,6 +36,13 @@ export class AssistantPanel {
   private readonly tokens = inject(TokenService);
   private readonly router = inject(Router);
   private readonly api = inject(AssistantApi);
+  private readonly capture = inject(VoiceCaptureService);
+  protected readonly microphone = inject(MicrophoneActivity);
+  protected readonly voiceState = signal<'idle' | 'requesting' | 'recording' | 'transcribing'>('idle');
+  protected readonly voiceNotice = signal('');
+  private voiceVersion = 0;
+  private voiceTimer?: ReturnType<typeof setTimeout>;
+  private voiceRequest?: Subscription;
   private readonly injector = inject(Injector);
   private readonly viewport = viewChild<ElementRef<HTMLElement>>('viewport');
   private readonly composer = viewChild<ElementRef<HTMLInputElement>>('composer');
@@ -72,12 +82,18 @@ export class AssistantPanel {
         this.open.set(false);
       });
     });
+    inject(DestroyRef).onDestroy(() => this.cancelVoice());
+    effect(() => {
+      const blocked = !this.open() || this.microphone.inCall();
+      if (blocked) untracked(() => this.cancelVoice());
+    });
     this.router.events.pipe(takeUntilDestroyed()).subscribe(() => {
       if (this.router.url === '/logout') this.open.set(false);
     });
   }
 
   protected toggle(): void {
+    if (this.open()) this.cancelVoice();
     this.open.update((open) => !open);
     if (this.open()) {
       if (!this.history().length && !this.busy()) this.help({});
@@ -97,6 +113,7 @@ export class AssistantPanel {
 
   protected showHelp(): void {
     if (this.busy()) return;
+    this.cancelVoice();
     if (this.mode() === 'booking') this.pauseBooking();
     this.help({ pagina: 0 });
   }
@@ -113,12 +130,14 @@ export class AssistantPanel {
 
   protected startBooking(): void {
     if (!this.canBook() || this.busy() || this.mode() === 'booking') return;
+    this.cancelVoice();
     this.run(this.openBooking(this.booking()), (response) => this.showBooking(response));
   }
 
   protected send(): void {
     const text = this.message.trim();
     if (!text || this.busy() || !this.visible()) return;
+    this.cancelVoice();
     this.message = '';
     this.add({ author: 'Tú', text });
 
@@ -144,6 +163,89 @@ export class AssistantPanel {
     this.help({ mensaje: text });
   }
 
+  protected async startVoice(): Promise<void> {
+    if (!this.open() || this.busy() || this.microphone.inCall() || this.voiceState() !== 'idle') return;
+    const version = ++this.voiceVersion;
+    const scope = this.scope();
+    this.voiceNotice.set('');
+    this.voiceState.set('requesting');
+    try {
+      await this.capture.start(() => {
+        if (version === this.voiceVersion) {
+          this.voiceFailed(this.microphone.inCall()
+            ? 'El micrófono se liberó para la videoconsulta.'
+            : 'No se pudo completar la grabación. Puedes seguir escribiendo.');
+        }
+      }, true);
+      if (!this.voiceCurrent(version, scope)) return;
+      this.voiceState.set('recording');
+      this.voiceTimer = setTimeout(() => void this.stopVoice(), 30_000);
+    } catch (error) {
+      if (this.voiceCurrent(version, scope)) {
+        this.voiceFailed(error instanceof Error ? error.message : 'No se pudo activar el micrófono.');
+      }
+    }
+  }
+
+  protected async stopVoice(): Promise<void> {
+    if (this.voiceState() !== 'recording') return;
+    clearTimeout(this.voiceTimer);
+    this.voiceState.set('transcribing');
+    const version = this.voiceVersion;
+    const scope = this.scope();
+    try {
+      const audio = await this.capture.stop();
+      if (!this.voiceCurrent(version, scope)) return;
+      this.voiceRequest = this.api.transcribe(audio.blob, audio.filename).pipe(take(1)).subscribe({
+        next: (reply) => {
+          if (!this.voiceCurrent(version, scope)) return;
+          const text = reply?.texto?.trim().replace(/\s+/g, ' ');
+          if (!text) {
+            this.voiceFailed('No se obtuvo texto. Puedes volver a dictar o seguir escribiendo.');
+            return;
+          }
+          const separator = this.message && !/\s$/.test(this.message) ? ' ' : '';
+          const room = Math.max(0, 500 - this.message.length - separator.length);
+          if (room) this.message += separator + text.slice(0, room);
+          this.voiceState.set('idle');
+          this.voiceNotice.set(room < text.length
+            ? 'El campo admite 500 caracteres. Revisa el texto antes de enviarlo.'
+            : 'Dictado añadido. Puedes editarlo antes de enviar.');
+          this.composer()?.nativeElement.focus();
+        },
+        error: (err: HttpErrorResponse) => {
+          if (this.voiceCurrent(version, scope)) {
+            this.voiceFailed(typeof err.error?.detail === 'string'
+              ? err.error.detail : 'No se pudo transcribir el audio. Puedes seguir escribiendo.');
+          }
+        },
+      });
+    } catch (error) {
+      if (this.voiceCurrent(version, scope)) {
+        this.voiceFailed(error instanceof Error ? error.message : 'No se pudo finalizar el dictado.');
+      }
+    }
+  }
+
+  protected cancelVoice(): void {
+    this.voiceVersion++;
+    clearTimeout(this.voiceTimer);
+    this.voiceRequest?.unsubscribe();
+    this.voiceRequest = undefined;
+    if (this.voiceState() !== 'idle') this.capture.cancel();
+    this.voiceState.set('idle');
+    this.voiceNotice.set('');
+  }
+
+  private voiceCurrent(version: number, scope: string): boolean {
+    return this.voiceVersion === version && this.scope() === scope && this.open() && !this.microphone.inCall();
+  }
+
+  private voiceFailed(message: string): void {
+    this.cancelVoice();
+    this.voiceNotice.set(message);
+  }
+
   private bookingTurn(text: string): 'booking' | 'help' | 'clarify' | 'greet' {
     const normalized = text.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '')
       .replace(/[¿?¡!.,;:]+/g, ' ').trim();
@@ -153,6 +255,10 @@ export class AssistantPanel {
         /\b(?:como empiezo aqui|para que sirve esta pantalla|que puedo hacer aqui)\b/.test(phrase)) {
       return 'help';
     }
+    if (/\b(?:videoconsultas?|videollamadas?|teleconsultas?|consultas? virtual(?:es)?)\b/.test(phrase) &&
+        !/\b(?:que sea|prefiero|cambia(?:r)?|modifica(?:r)?|modalidad)\b/.test(phrase) &&
+        /\b(?:tengo|hay|cual|cuando|como|entrar|entro|abrir|abre|acceder|proxima)\b/.test(phrase)) return 'help';
+
     const namesAnotherFeature = /\b(?:mis(?: \w+){0,3} citas|documentos|buscar especialistas)\b/.test(phrase);
     const asksForRecords = /^(?:que|cuales|cuantas|tengo|dame|muestrame)\b/.test(phrase) &&
       /\b(?:documentos|citas)\b/.test(phrase);
@@ -242,6 +348,7 @@ export class AssistantPanel {
       else return;
     }
     if (!route) return;
+    this.cancelVoice();
     this.open.set(false);
     const queryParams = filters && (id === 'consultas' || id === 'mis_citas')
       ? { fecha: filters.fecha, desde: filters.desde, estado: filters.estado }
@@ -368,6 +475,7 @@ export class AssistantPanel {
   }
 
   private reset(close: boolean): void {
+    this.cancelVoice();
     const existing = this.booking();
     const clinic = this.bookingClinic;
     this.generation += 1;

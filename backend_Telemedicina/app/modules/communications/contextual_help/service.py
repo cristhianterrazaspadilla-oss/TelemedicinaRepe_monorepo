@@ -397,7 +397,7 @@ def answer(
         reply, reply._query = execute(question, query, query_actor, previous_query)
         reply.fuente = "gemini" if candidate else "estatica"
         reply.puede_reservar = can_book
-        if selection is None:
+        if selection is None and not video_hint:
             reply.mensaje = "La orientación automática no está disponible. " + reply.mensaje
         return reply
 

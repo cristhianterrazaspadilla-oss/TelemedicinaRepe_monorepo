@@ -6,25 +6,10 @@ from typing import Protocol
 import httpx
 
 from app.core.config import settings
+from app.core.provider_errors import ProviderInvalid, ProviderRateLimited, ProviderTimeout, ProviderUnavailable
 
 
 GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
-
-
-class ProviderUnavailable(Exception):
-    pass
-
-
-class ProviderTimeout(Exception):
-    pass
-
-
-class ProviderRateLimited(Exception):
-    pass
-
-
-class ProviderInvalid(Exception):
-    pass
 
 
 class InterpretationProvider(Protocol):

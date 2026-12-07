@@ -44,3 +44,9 @@ Cada guía puede incluir `diferencia`, además de propósito, requisitos, pasos 
 ## Videoconsultas
 
 CU37 reconoce la operación estructurada `videoconsultas` solo para paciente y médico, con períodos próxima, hoy, mañana, fecha o ahora. La explicación general de Teleconsulta usa la guía existente. La lectura muestra para cada cita fecha, hora, contraparte, estado de la cita y elegibilidad de sala. Las acciones `teleconsulta_medico` y `teleconsulta_paciente` incluyen `cita_id` cuando apuntan a una cita exacta. El modelo no proporciona ese identificador, participantes ni destinos. Los seguimientos conservan la operación y filtros firmados.
+
+Una pregunta de existencia presenta la fecha, hora, contraparte y estado de la cita, sin instrucciones ni botón de entrada. Si hay varias, enumera candidatos y permite referirse a ellos por su orden. «¿Ya puedo entrar?» y «Abre mi videoconsulta» comprueban la cita identificada con la autorización y el estado actuales. Solo DISPONIBLE incluye la acción de sala. Una presencia reciente es independiente del horario y de la confirmación.
+
+## Dictado del asistente
+
+POST /api/v1/asistente/transcribir acepta un único campo multipart audio de una sesión autenticada, en WebM, Ogg, MP4 o WAV, hasta 5 MiB. Devuelve { "texto": "..." } en español. La duración en el compositor se limita a 30 segundos. Usa el proveedor Groq configurado en backend y requiere conexión. Solo se envía el archivo de audio y el idioma, sin texto del compositor, identidad ni contexto clínico. Audio y transcripción son transitorios y quedan fuera de los registros técnicos. No inicia consultas ni reservas. HTTP 401 para sesión inválida, 413 para tamaño excesivo, 422 para archivo inválido y 429, 502, 503 o 504 para dificultades de transcripción. En Angular se añade una única vez al borrador actual, manteniendo sus ediciones. Enviar conserva los contratos de texto de Ayuda y Reservar.

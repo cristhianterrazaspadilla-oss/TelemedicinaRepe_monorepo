@@ -1,3 +1,4 @@
+import { MicrophoneActivity } from './microphone-activity.service';
 import { tap } from 'rxjs';
 import { Injectable, inject, signal } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
@@ -20,6 +21,7 @@ export interface MensajeConsulta {
   providedIn: 'root'
 })
 export class ChatConsultaRealtimeService {
+  private readonly microphone = inject(MicrophoneActivity);
   private readonly http = inject(HttpClient);
 
   // Lista reactiva de mensajes de la consulta
@@ -39,6 +41,7 @@ export class ChatConsultaRealtimeService {
   private esInstanciaPaciente = false;
 
   iniciarSesion(idConsulta: string | number, nombrePaciente: string): void {
+    this.microphone.enterCall();
     this.idCitaActual = idConsulta;
     this.consultaFinalizada.set(false);
     this.pacienteConectado.set(false);
@@ -146,6 +149,7 @@ export class ChatConsultaRealtimeService {
     this.reportarPresenciaBackend('DOCTOR', false);
     this.detenerSincronizacionBackend();
     this.idCitaActual = null;
+    this.microphone.leaveCall();
   }
 
   finalizarConsultaPorDoctor() {
@@ -158,6 +162,7 @@ export class ChatConsultaRealtimeService {
       clearInterval(this.heartbeatTimer);
       this.detenerSincronizacionBackend();
       this.idCitaActual = null;
+      this.microphone.leaveCall();
     }));
   }
 
@@ -189,6 +194,7 @@ export class ChatConsultaRealtimeService {
     this.reportarPresenciaBackend('PACIENTE', false);
     this.detenerSincronizacionBackend();
     this.idCitaActual = null;
+    this.microphone.leaveCall();
   }
 
   private reportarPresenciaBackend(rol: 'DOCTOR' | 'PACIENTE', conectado: boolean, nombre?: string): void {

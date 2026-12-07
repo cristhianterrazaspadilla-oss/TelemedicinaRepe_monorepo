@@ -37,13 +37,17 @@ def buscar_participante(db: Session, user: Usuario, clinic: int, id_cita: int) -
     return row, role
 
 
-def sesion_de_cita(db: Session, cita: Cita) -> SesionTeleconsulta | None:
-    return db.scalar(select(SesionTeleconsulta).where(
+def _sesiones(cita: Cita | type[Cita]):
+    return select(SesionTeleconsulta).where(
         SesionTeleconsulta.id_clinica == cita.id_clinica,
         SesionTeleconsulta.id_cita == cita.id_cita,
         SesionTeleconsulta.id_medico == cita.id_medico,
         SesionTeleconsulta.id_paciente == cita.id_paciente,
-    ).order_by(SesionTeleconsulta.id_teleconsulta.desc()).limit(1))
+    ).order_by(SesionTeleconsulta.id_teleconsulta.desc()).limit(1)
+
+
+def sesion_de_cita(db: Session, cita: Cita) -> SesionTeleconsulta | None:
+    return db.scalar(_sesiones(cita))
 
 
 def _limites(cita: Cita, now: datetime):
@@ -113,6 +117,10 @@ def listar_virtuales(
         func.upper(func.trim(raw_mode)).in_(("TELEMEDICINA", "TELECONSULTA", "VIRTUAL")),
         Cita.estado.in_(("PENDIENTE", "CONFIRMADA")), Medico.id_clinica == clinic,
     )
+    finalizada = _sesiones(Cita).with_only_columns(or_(
+        SesionTeleconsulta.estado == "FINALIZADA", SesionTeleconsulta.fecha_fin.is_not(None),
+    )).correlate(Cita).scalar_subquery()
+    stmt = stmt.where(~func.coalesce(finalizada, False))
     if fecha or solo_actual:
         stmt = stmt.where(Cita.fecha_cita == (fecha or now.date()))
     else:

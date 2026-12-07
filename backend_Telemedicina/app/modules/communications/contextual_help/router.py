@@ -1,7 +1,8 @@
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, File, Header, HTTPException, Request, UploadFile
 from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
 
+from app.core.audio_transcription import (TranscriptionResponse, get_transcription_provider, transcribe_upload)
 from app.core.conversational_ai import normalized
 from app.core.database import get_db
 from app.core.multitenancy import is_super_admin
@@ -19,6 +20,15 @@ from .schemas import HelpRequest, HelpResponse
 from .service import answer
 
 router = APIRouter(prefix="/api/v1/asistente", tags=["CU37 Ayuda contextual"])
+
+
+@router.post("/transcribir", response_model=TranscriptionResponse, dependencies=[Depends(get_current_user)])
+async def transcribir_asistente(
+    request: Request,
+    audio: UploadFile = File(...),
+    provider=Depends(get_transcription_provider),
+):
+    return await transcribe_upload(request, audio, provider)
 
 
 @router.post("/ayuda", response_model=HelpResponse)

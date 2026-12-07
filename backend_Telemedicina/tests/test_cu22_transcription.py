@@ -14,7 +14,7 @@ from app.modules.analytics.reportes import service
 from app.modules.analytics.reportes.groq_client import (
     ProviderInvalid, ProviderRateLimited, ProviderTimeout, ProviderUnavailable,
 )
-from app.modules.analytics.reportes.transcription_client import (
+from app.core.audio_transcription import (
     GROQ_TRANSCRIPTION_URL, GroqTranscriptionProvider, get_transcription_provider,
 )
 from app.modules.analytics.router import router
@@ -130,7 +130,7 @@ class CU22TranscriptionTestCase(unittest.TestCase):
                                        json=lambda: {"text": "Citas de septiembre"})
 
         with patch.object(settings, "GROQ_API_KEY", SecretStr("synthetic-test-key")), \
-             patch("app.modules.analytics.reportes.transcription_client.httpx.Client", FakeClient):
+             patch("app.core.audio_transcription.httpx.Client", FakeClient):
             self.assertEqual(GroqTranscriptionProvider().transcribe(WAV, "dictado.wav", "audio/wav"),
                              "Citas de septiembre")
 

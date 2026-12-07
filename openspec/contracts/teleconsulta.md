@@ -148,3 +148,14 @@
   * `201 Created`: `ChatMessageDTO`
   * `400 Bad Request`: Contenido vacío o cita no apta para mensajería.
   * `403 Forbidden`: No autorizado para participar en la cita.
+
+
+## 4. Acceso exacto para los participantes
+
+`GET /api/v1/citas/{id_cita}/teleconsulta/acceso` devuelve el resumen de la cita virtual con `id_cita`, `rol`, `fecha`, `hora_inicio`, `hora_fin`, `estado`, `acceso`, `medico`, `paciente`, `especialidad`, `clinica` e `id_paciente`. Usa Bearer, la clínica autenticada y un ID numérico positivo. Devuelve 404 para cita, participante o modalidad fuera de alcance. No escribe presencia, ni abre ni finaliza la llamada.
+
+Se admite entrada si la cita está CONFIRMADA, la sesión no figura finalizada y la hora de Bolivia está en [inicio, fin). El pago por el flujo CU25/CU26 confirma una cita si procede; una cita confirmada se evalúa por su estado, sin iniciar ni inferir cobros adicionales. La pantalla revalida antes de activar presencia o medios. `acceso` distingue DISPONIBLE, ANTES_DEL_HORARIO, FUERA_DE_HORARIO, PENDIENTE, NO_DISPONIBLE y FINALIZADA. El chat puede ofrecer abrir el detalle de una cita incluso antes del horario; el detalle indica cuándo puede entrar.
+
+Presencia y señalización REST de WebRTC corresponden a la cita exacta y al rol autenticado. El cierre en una sala no afecta otra. El cliente conserva el transporte existente por HTTP, sin dependencia de un nuevo WebSocket. Presencia en memoria requiere un único proceso mientras siga la implementación de señalización existente.
+
+El primer ingreso requiere POST de presencia aceptado. Se rechazan cambios de rol y se valida el horario nuevamente antes de admitir señales. El médico finaliza por la presencia de la sala, que persiste en el modelo CU14 existente. Los latidos tienen caducidad y el estado de la sala se distingue del estado de la cita.

@@ -1,3 +1,5 @@
+from datetime import date
+from typing import Literal
 from typing import List, Optional
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -161,3 +163,17 @@ class EmitirRecetaTeleconsultaCommand(BaseModel):
     diagnosticos: List[DiagnosticoTeleconsultaItem] = []
     detalles: List[DetalleRecetaTeleconsultaItem] = []
 
+
+class AccesoTeleconsultaDTO(BaseModel):
+    id_cita: int
+    rol: Literal["MEDICO", "PACIENTE"]
+    fecha: date | None
+    hora_inicio: str | None
+    hora_fin: str | None
+    estado: str | None
+    acceso: Literal["DISPONIBLE", "ANTES_DEL_HORARIO", "FUERA_DE_HORARIO", "PENDIENTE", "NO_DISPONIBLE", "FINALIZADA"]
+    medico: str
+    paciente: str
+    especialidad: str | None
+    clinica: str
+    id_paciente: int

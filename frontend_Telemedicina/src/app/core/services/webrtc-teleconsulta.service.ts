@@ -14,7 +14,6 @@ export interface WebrtcSenal {
   timestamp: string;
 }
 
-const WEBRTC_BROADCAST_CHANNEL = 'webrtc_teleconsulta_canal_v2';
 
 @Injectable({
   providedIn: 'root'
@@ -37,7 +36,7 @@ export class WebrtcTeleconsultaService {
   private peerConnection?: RTCPeerConnection;
   private streamLocalActual?: MediaStream;
   private streamPantallaActual?: MediaStream;
-  private idCitaActual: number | string = 42;
+  private idCitaActual: number | string = "";
   private miRol: 'DOCTOR' | 'PACIENTE' = 'DOCTOR';
   private miPeerId = '';
   private ultimoOfferPeerIdProcesado = '';
@@ -53,7 +52,6 @@ export class WebrtcTeleconsultaService {
   private canvasVirtualDom?: HTMLCanvasElement;
   private audioRemotoEl?: HTMLAudioElement;
   private animacionVirtualId?: number;
-  private canalLocal?: BroadcastChannel;
   private desbloqueoAudioRegistrado = false;
 
   private senalesProcesadas = new Set<string>();
@@ -79,7 +77,6 @@ export class WebrtcTeleconsultaService {
   }
 
   constructor() {
-    this.inicializarCanalLocal();
     this.registrarDesbloqueoAudioInteractivo();
     this.cargarConfiguracionServidoresIce();
   }
@@ -96,20 +93,6 @@ export class WebrtcTeleconsultaService {
         // Mantiene la configuración STUN por defecto en caso de desconexión o fallo
       }
     });
-  }
-
-  private inicializarCanalLocal(): void {
-    if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
-      try {
-        this.canalLocal = new BroadcastChannel(WEBRTC_BROADCAST_CHANNEL);
-        this.canalLocal.onmessage = (event) => {
-          const senal: WebrtcSenal = event.data;
-          if (senal && senal.para === this.miRol) {
-            this.manejarSenalEntrante(senal);
-          }
-        };
-      } catch {}
-    }
   }
 
   private registrarDesbloqueoAudioInteractivo(): void {
@@ -397,12 +380,6 @@ export class WebrtcTeleconsultaService {
   /**
    * Notifica al otro participante que la consulta ha sido finalizada por el médico
    */
-  async notificarFinConsulta(): Promise<void> {
-    const otroRol = this.miRol === 'DOCTOR' ? 'PACIENTE' : 'DOCTOR';
-    await this.enviarSenal(this.idCitaActual, this.miRol, otroRol, 'FINALIZAR_CONSULTA', {
-      finalizada: true
-    });
-  }
 
   /**
    * Inicializa la conexión P2P bidireccional (Audio + Video + Pantalla) entre Doctor y Paciente
@@ -411,7 +388,7 @@ export class WebrtcTeleconsultaService {
     this.detenerTemporizadores();
     this.cerrarPeerConnectionActual();
 
-    this.idCitaActual = idCita || 42;
+    this.idCitaActual = idCita;
     this.miRol = rol;
     this.miPeerId = `${rol}-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
     this.ultimoOfferPeerIdProcesado = '';
@@ -880,24 +857,7 @@ export class WebrtcTeleconsultaService {
     data: any,
     targetPeerId?: string
   ): Promise<void> {
-    const idLocal = `local-${Date.now()}-${Math.random().toString(36).substring(2, 8)}`;
-    const senalLocal: WebrtcSenal = {
-      id: idLocal,
-      de,
-      para,
-      tipo,
-      peerId: this.miPeerId,
-      targetPeerId,
-      data,
-      timestamp: new Date().toISOString()
-    };
-
-    if (this.canalLocal) {
-      try {
-        this.canalLocal.postMessage(senalLocal);
-      } catch {}
-    }
-
+    if (!idCita) return;
     try {
       const resp = await firstValueFrom(
         this.http.post<WebrtcSenal>(`${environment.apiUrl}/citas/${idCita}/webrtc/signal`, {

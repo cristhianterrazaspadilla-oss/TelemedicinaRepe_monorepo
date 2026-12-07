@@ -15,6 +15,7 @@ from app.modules.medical_records.clinical_documents.service import DocumentServi
 
 from .schemas import HelpAction, HelpRecord, HelpResponse, Operation, QueryContext, QueryFilters, QuerySelection
 
+from . import video
 from .topics import CONCEPTUAL, NEXT_STEP
 
 LOCAL_TZ = ZoneInfo("America/La_Paz")
@@ -77,6 +78,8 @@ class QueryActor:
             operations["citas"] = "mis_citas" if self.role == "paciente" else "consultas"
             if self.role == "medico":
                 operations["agenda"] = "agenda"
+            if self.role in {"medico", "paciente"}:
+                operations["videoconsultas"] = f"teleconsulta_{self.role}"
         if self.home_clinic and (self.role == "paciente" or "documents:search" in self.permissions):
             operations["documentos"] = "mis_documentos" if self.role == "paciente" else "documentos_panel"
         if self.home_clinic and "waitlist:read" in self.permissions:
@@ -215,6 +218,9 @@ def execute(question: str, proposal: QuerySelection, actor: QueryActor, previous
     operations = actor.allowed()
     if proposal.operacion not in operations:
         return HelpResponse(mensaje="No puedes consultar esos datos desde esta sesión.", intencion="aclarar"), None
+
+    if proposal.operacion == "videoconsultas":
+        return video.respond(question, proposal, actor, previous, _requested_date, DATE_PROMPT)
 
     now = datetime.now(LOCAL_TZ).replace(tzinfo=None, microsecond=0)
     context, clarification = _filter_query(question, proposal, previous, now.date())

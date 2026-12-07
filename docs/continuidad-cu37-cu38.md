@@ -217,3 +217,53 @@ Prueba manual en [Angular local](http://127.0.0.1:4217/login), con `anapaciente1
 - En Aurora, administración y recepción obtuvieron las mismas tres citas del 07/12/2026 a las 09:00, 10:00 y 12:00, con los mismos estados que `GET /api/v1/citas` en cada sesión. Administración usó Gemini y recepción usó la interpretación local. No se ajustaron datos para producir la coincidencia.
 - CU38 sigue pendiente de selección y resumen manual. Para `anapaciente1@telemedicina.com` (clave ficticia `paciente123`), la búsqueda autenticada encontró dos especialistas el 08/12/2026. El servicio efectivo `available_slots`, en transacción PostgreSQL local de solo lectura, devolvió ocho opciones de **Medicina familiar ficticia CU37**, **Tarde**, **Presencial**. Elisa y Diego tenían disponibles 14:00–14:30, 14:30–15:00, 15:00–15:30 y 15:30–16:00 a 100 BOB. No hizo falta sembrar nuevos horarios ni crear una conversación, propuesta o cita para comprobarlo.
 - Pasaron 130 pruebas focalizadas de ayuda, consultas y reserva en PostgreSQL aislado, más la repetición específica de la prueba de sustitución de guías. Pasaron 21 pruebas del panel Angular y su build de producción, con advertencias de tamaño. OpenSpec reconoció la raíz y validó el cambio y las 13 especificaciones base, con las advertencias anteriores. La repetición en navegador corresponde al usuario.
+
+
+### Acceso CU37 a teleconsulta · punto de continuidad
+
+Rama `fix/respaldo-orientacion-cu37`. PR #4 remoto abierto en borrador y sin integrar en `069e584`. Al recuperar el trabajo no había modificaciones locales ni prueba nueva. Se verificó el aislamiento requerido al detectar una sala global de compatibilidad que mezclaba presencia, mensajes y señales, IDs de demostración en Angular y ausencia de revalidación al entrar. Se escribieron primero los contratos de CU37/CU15 y `openspec/changes/acceso-teleconsulta-desde-asistente`. PostgreSQL aislado `cu37_consultas` se reactivó solo en `127.0.0.1:55443`. No se iniciaron pruebas multimedia ni despliegues.
+
+#### Implementación y evidencia local del 06/12/2026
+
+- CU37 interpreta la lectura de videoconsultas, su acceso y sus seguimientos en `contextual_help/video.py`. `QueryActor.allowed()` registra la operación para el paciente y el médico. Las explicaciones conceptuales usan el catálogo. El contexto firmado mantiene el período y la clínica. Los registros y las acciones de cita se construyen en el servidor después de resolver participantes, modalidad y horario. Gemini solo selecciona la operación y recibe el contexto de interpretación, sin citas, datos clínicos, claves ni enlaces privados.
+- CU15 centraliza elegibilidad y resumen en `teleconsulta_access.buscar_participante()`, `estado_acceso()` y `acceso_por_cita()`. Comparte el alcance de citas de `appointments/consultas/service.alcance_listado_citas()`. La clínica está autenticada y el estado de cita CONFIRMADA permite el acceso en [inicio, fin) de Bolivia si la sesión sigue abierta. La inspección no crea presencia. El ingreso explícito vuelve a validar, y el médico finaliza en el modelo existente `SesionTeleconsulta`.
+- Las acciones Angular de `AssistantPanel.navigate()` resuelven una cita positiva a `/admin/teleconsulta/:id` (médico) o `/citas/:id/teleconsulta` (paciente). `TeleconsultaAccesoService` comparte la consulta previa y el ingreso autenticado. Las dos pantallas existentes esperan el clic y una respuesta válida antes de activar sus servicios multimedia. La señalización y la mensajería mantienen su transporte HTTP y quedan acotadas a la cita. Se retiró el canal global y el chat clínico en almacenamiento compartido del navegador.
+- PostgreSQL aislado. Las 131 pruebas específicas de CU37–CU38 y el recorrido nuevo de acceso y señalización pasaron. Se cubrieron modalidad y participantes, estados, selección, aislamiento, expiración de propuesta, respaldo, permisos de emisión de señales y finalización. El HTTP simulado de Angular pasó 22 pruebas. Build Angular de producción correcto con avisos de tamaño. OpenSpec doctor y la validación del cambio pasaron, y las 13 especificaciones base validaron con advertencias previas. Tras la revalidación de titularidad bajo bloqueo se repitió la nueva prueba HTTP y pasó.
+- FastAPI local HTTP 200 y Angular local HTTP 200. Gemini real `gemini-3.5-flash-lite` devolvió `fuente=gemini` e intención de consulta para «¿Cuál es mi próxima videoconsulta?» (médico) y «¿Cómo entro a mi consulta virtual?» (paciente). En ambas sesiones devolvió el botón de la cita 10 con el destino del rol. La consulta autenticada de la cita devolvió DISPONIBLE en ambas sesiones. Ese ensayo HTTP fue de lectura. La prueba automatizada que hizo ingreso, señales y cierre usó su propia base de pruebas.
+- Quedan cámara, micrófono, reproducción bidireccional y cierre visual para el usuario en dos sesiones. No se usó navegador. No se tocó Neon ni se hicieron migraciones, cobros, merge o despliegue. CU38–CU40 no cambian. En la nube queda por comprobar HTTPS, CORS, acceso a los endpoints HTTP de señalización y conectividad ICE entre redes distintas. La señalización y presencia efímeras actuales requieren un solo proceso. Si se configura TURN, comprobar antes el alcance de sus credenciales, ya que el cliente ICE recibe la configuración; usar credenciales limitadas y preferentemente temporales.
+
+#### Prueba manual en dos sesiones
+
+- Angular `http://127.0.0.1:4217/login`. FastAPI `http://127.0.0.1:8000/health`, PostgreSQL `127.0.0.1:55443/cu37_consultas`. La cita ficticia **10**, clínica **1** (Aurora), paciente **1**, médico **1**, queda disponible el **06/12/2026, 20:25–21:55**, Bolivia. El fixture reutilizó el mismo ID al reejecutarse. No debe finalizarse hasta probar ambas sesiones.
+- En una sesión usa `elisamedico1@telemedicina.com` / `medico123`. Pregunta «¿Cuál es mi próxima videoconsulta?», abre la cita 10, comprueba paciente y horario, pulsa **Iniciar videoconsulta** y concede permisos de audio y vídeo.
+- En un perfil separado usa `anapaciente1@telemedicina.com` / `paciente123`. Pregunta «¿Tengo una videoconsulta próxima?» y «¿ya puedo entrar?». Abre la cita 10 y pulsa **Entrar a la videollamada**. Comprueba imagen y audio de ambos lados, desactiva y reactiva cada periférico. Usa audífonos o dos dispositivos para evitar realimentación.
+- Médico pulsa **Finalizar** sin añadir receta. Paciente comprueba el cierre. Al volver a la cita, comprueba que indica finalizada. Si vence el horario, vuelve a ejecutar el fixture en la base local y usa el nuevo ID y horario que imprima.
+
+#### Reinicio local
+
+PowerShell. Si PostgreSQL sigue escuchando en 55443, conserva la instancia. Si se detuvo, arranca el clúster aislado anterior.
+
+```powershell
+& 'C:\Program Files\PostgreSQL\17\bin\pg_ctl.exe' -D (Join-Path $env:TEMP 'cu37-cu38-chat-b163ebace2\data') -l (Join-Path $env:TEMP 'cu37-postgres.log') -w start
+```
+
+En `backend_Telemedicina`, activa un entorno virtual con `requirements.txt` e inicia FastAPI. La configuración Gemini se carga desde el archivo local. No imprimas el archivo. Estas variables sobrescriben el destino de BD y la configuración de entregas en esta consola.
+
+```powershell
+$env:DATABASE_URL='postgresql://postgres@127.0.0.1:55443/cu37_consultas'
+$env:OUTBOX_ENTREGA_ACTIVA='false'
+$env:OUTBOX_WORKER_ACTIVO='false'
+$env:SUBSCRIPTION_CYCLE_WORKER_ENABLED='false'
+$env:BILLING_CU36_WORKER_ENABLED='false'
+$env:EMAIL_ENABLED='false'
+$env:SMS_PROVIDER='console'
+$env:STORAGE_BACKEND='local'
+$env:STORAGE_LOCAL_DIR=Join-Path $env:TEMP 'cu37_consultas_storage'
+$env:CORS_ORIGINS='http://127.0.0.1:4217,http://localhost:4217'
+python -m scripts.seed_cu15_cu37_local
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --lifespan off --reload --reload-dir app
+```
+
+En `frontend_Telemedicina` ejecuta `npm ci` si aún no hay dependencias instaladas y luego `npm start -- --host 127.0.0.1 --port 4217`.
+
+Siguiente paso exacto: ejecutar el guion anterior con dos perfiles separados dentro de la ventana de la cita ficticia y registrar la conexión audiovisual y el cierre.

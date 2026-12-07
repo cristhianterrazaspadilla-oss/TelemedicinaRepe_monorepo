@@ -1,4 +1,7 @@
-import { Component, OnInit, OnDestroy, signal, inject, ViewChild, ElementRef, effect } from '@angular/core';
+import { combineLatest, distinctUntilChanged, map, Subject, takeUntil } from 'rxjs';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { AccesoTeleconsulta, ESTADO_ACCESO, TeleconsultaAccesoService } from '../../core/services/teleconsulta-acceso.service';
+import { Component, OnInit, OnDestroy, DestroyRef, signal, inject, ViewChild, ElementRef, effect } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { Router, ActivatedRoute } from '@angular/router';
@@ -14,6 +17,14 @@ import { WebrtcTeleconsultaService } from '../../core/services/webrtc-teleconsul
   styleUrls: ['./teleconsulta-paciente.css']
 })
 export class TeleconsultaPacienteComponent implements OnInit, OnDestroy {
+  private readonly cambioCita = new Subject<void>();
+  private readonly destroyRef = inject(DestroyRef);
+  private readonly accesoService = inject(TeleconsultaAccesoService);
+  readonly acceso = signal<AccesoTeleconsulta | null>(null);
+  readonly errorAcceso = signal('');
+  readonly estadoAcceso = ESTADO_ACCESO;
+  readonly estadoSala = signal<'consulta' | 'cargando' | 'sala'>('consulta');
+
   private readonly router = inject(Router);
   private readonly route = inject(ActivatedRoute);
   readonly authService = inject(AuthService);
@@ -30,6 +41,7 @@ export class TeleconsultaPacienteComponent implements OnInit, OnDestroy {
 
   constructor() {
     effect(() => {
+      if (this.estadoSala() !== 'sala') return;
       const finalizadaChat = this.chatService.consultaFinalizada();
       const finalizadaWebrtc = this.webrtcService.consultaFinalizadaPorRemoto();
       if ((finalizadaChat || finalizadaWebrtc) && !this.cerrandoPorDoctor) {
@@ -122,7 +134,7 @@ export class TeleconsultaPacienteComponent implements OnInit, OnDestroy {
 
   // Datos dinámicos de la consulta seleccionada
   readonly cita = signal({
-    idCita: '42',
+    idCita: '',
     titulo: 'Teleconsulta · Cardiología',
     medicoNombre: 'Dra. Lucía Rojas',
     medicoEspecialidad: 'Cardiología · Clínica Norte',
@@ -135,9 +147,6 @@ export class TeleconsultaPacienteComponent implements OnInit, OnDestroy {
     cifrado: true,
     pacienteNombre: 'Ana Gutiérrez',
     pacienteIniciales: 'AG',
-    posicionFila: 2,
-    pacientesAntes: 1,
-    tiempoEstimadoMin: 8
   });
 
   // Presencia del Doctor en tiempo real (Signal del servicio)
@@ -168,60 +177,84 @@ export class TeleconsultaPacienteComponent implements OnInit, OnDestroy {
   }
 
   ngOnInit(): void {
+    combineLatest([this.route.paramMap, this.route.queryParamMap]).pipe(
+      map(([params, query]) => params.get('id') ?? query.get('idCita')),
+      distinctUntilChanged(),
+      takeUntilDestroyed(this.destroyRef),
+    ).subscribe(() => {
+      this.cambioCita.next();
+      this.liberarSala();
+      this.acceso.set(null);
+      this.estadoSala.set('consulta');
+      this.comprobarAcceso();
+    });
+  }
+
+  comprobarAcceso(entrar = false): void {
+    if (this.estadoSala() === 'cargando') return;
+    const id = Number(this.route.snapshot.paramMap.get('id') ?? this.route.snapshot.queryParamMap.get('idCita'));
+    if (!Number.isSafeInteger(id) || id < 1) {
+      this.errorAcceso.set('Abre una videoconsulta desde Mis citas.');
+      return;
+    }
+    this.errorAcceso.set('');
+    this.estadoSala.set('cargando');
+    this.accesoService.consultar(id).pipe(takeUntil(this.cambioCita), takeUntilDestroyed(this.destroyRef)).subscribe({
+      next: (cita) => {
+        this.acceso.set(cita);
+        if (!entrar || cita.acceso !== 'DISPONIBLE' || cita.rol !== 'PACIENTE') {
+          this.estadoSala.set('consulta');
+          return;
+        }
+        this.accesoService.entrar(cita.id_cita, 'PACIENTE').pipe(takeUntil(this.cambioCita), takeUntilDestroyed(this.destroyRef)).subscribe({
+          next: () => this.abrirSala(cita),
+          error: () => this.accesoFallido('No se pudo entrar. Vuelve a comprobar el acceso.'),
+        });
+      },
+      error: () => this.accesoFallido('La videoconsulta no está disponible en esta sesión.'),
+    });
+  }
+
+  private accesoFallido(mensaje: string): void {
+    this.errorAcceso.set(mensaje);
+    this.estadoSala.set('consulta');
+  }
+
+  private abrirSala(acceso: AccesoTeleconsulta): void {
     this.inicioVistaTs = Date.now();
     this.cerrandoPorDoctor = false;
-    this.chatService.consultaFinalizada.set(false);
     this.webrtcService.consultaFinalizadaPorRemoto.set(false);
-
-    // 1. Obtener parámetros de la consulta seleccionada dinámicamente
-    const qp = this.route.snapshot.queryParams;
-    const params = this.route.snapshot.params;
-
-    const usuario = this.authService.currentUser();
-    const nombrePaciente = usuario ? `${usuario.nombres} ${usuario.apellidos || ''}`.trim() : 'Ana Gutiérrez';
-    const inicialesPaciente = this.extraerIniciales(nombrePaciente) || 'AG';
-
-    const medicoParam = qp['medico'] || 'Dra. Lucía Rojas';
-    const especialidadParam = qp['especialidad'] || 'Cardiología';
-    const clinicaParam = qp['clinica'] || 'Clínica Norte';
-    const horarioParam = qp['horario'] || '10:30 - 11:00';
-    const fichaParam = qp['ficha'] || 'Ficha CAR-014';
-    const idCitaParam = qp['idCita'] || params['id'] || '42';
-
-    this.cita.set({
-      idCita: String(idCitaParam),
-      titulo: `Teleconsulta · ${especialidadParam}`,
-      medicoNombre: medicoParam,
-      medicoEspecialidad: `${especialidadParam} · ${clinicaParam}`,
-      medicoIniciales: this.extraerIniciales(medicoParam),
-      clinicaTag: clinicaParam,
-      horario: horarioParam,
-      fichaCodigo: fichaParam,
-      duracionSegundos: 0,
-      calidadRed: 'HD 1080p',
-      cifrado: true,
-      pacienteNombre: nombrePaciente,
-      pacienteIniciales: inicialesPaciente,
-      posicionFila: 2,
-      pacientesAntes: 1,
-      tiempoEstimadoMin: 8
-    });
-
-    // 2. Inicializar sesión limpia de chat y sincronización con backend
-    this.chatService.iniciarSesion(this.cita().idCita, this.cita().pacienteNombre);
-
-    // 3. Registrar presencia del paciente y verificar si el doctor ya está en la sala
-    this.chatService.iniciarPresenciaPaciente(this.cita().pacienteNombre);
-
+    this.cita.update((cita) => ({
+      ...cita,
+      idCita: String(acceso.id_cita),
+      titulo: 'Teleconsulta' + (acceso.especialidad ? ' · ' + acceso.especialidad : ''),
+      medicoNombre: acceso.medico,
+      medicoEspecialidad: [acceso.especialidad, acceso.clinica].filter(Boolean).join(' · '),
+      medicoIniciales: this.extraerIniciales(acceso.medico),
+      clinicaTag: acceso.clinica,
+      horario: [acceso.hora_inicio, acceso.hora_fin].filter(Boolean).join(' – '),
+      fichaCodigo: 'Cita ' + acceso.id_cita,
+      pacienteNombre: acceso.paciente,
+      pacienteIniciales: this.extraerIniciales(acceso.paciente),
+    }));
+    this.chatService.iniciarSesion(acceso.id_cita, acceso.paciente);
+    this.chatService.iniciarPresenciaPaciente(acceso.paciente);
+    this.estadoSala.set('sala');
     this.iniciarTemporizador();
-    this.iniciarCamaraPaciente();
+    void this.iniciarCamaraPaciente();
   }
 
   ngOnDestroy(): void {
+    this.liberarSala();
+  }
+
+  private liberarSala(): void {
+    if (this.estadoSala() !== 'sala') return;
     this.detenerTemporizador();
     this.detenerCamaraPaciente();
     this.detenerCompartirPantalla();
     this.chatService.detenerPresenciaPaciente();
+    this.enReunionActiva.set(false);
   }
 
   iniciarTemporizador(): void {
@@ -402,7 +435,7 @@ export class TeleconsultaPacienteComponent implements OnInit, OnDestroy {
     }, 80);
 
     await this.webrtcService.iniciarP2P(
-      this.cita().idCita || 42,
+      this.cita().idCita,
       'PACIENTE',
       this.streamCamaraLocal
     );

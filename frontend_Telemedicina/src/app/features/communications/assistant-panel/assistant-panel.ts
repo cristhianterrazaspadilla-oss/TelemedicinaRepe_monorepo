@@ -171,7 +171,7 @@ export class AssistantPanel {
       if (this.mode() === 'booking') this.pauseBooking();
       this.help({ tema: action.id });
     } else if (action.tipo === 'abrir') {
-      this.navigate(action.id, action.filtros);
+      this.navigate(action.id, action.filtros, action.cita_id);
     } else if (action.tipo === 'reservar' && action.id === 'reservar_consulta') {
       this.startBooking();
     }
@@ -233,8 +233,14 @@ export class AssistantPanel {
       : this.api.search(current, current.preferencias))), (response) => this.showBooking(response));
   }
 
-  protected navigate(id: string, filters?: HelpFilters | null): void {
-    const route = assistantDestination(id);
+  protected navigate(id: string, filters?: HelpFilters | null, citaId?: number | null): void {
+    let route = assistantDestination(id);
+    if (citaId != null) {
+      if (!Number.isSafeInteger(citaId) || citaId < 1) return;
+      if (id === 'teleconsulta_medico') route = '/admin/teleconsulta/' + citaId;
+      else if (id === 'teleconsulta_paciente') route = '/citas/' + citaId + '/teleconsulta';
+      else return;
+    }
     if (!route) return;
     this.open.set(false);
     const queryParams = filters && (id === 'consultas' || id === 'mis_citas')

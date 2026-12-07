@@ -39,3 +39,8 @@ La bienvenida puede incluir `accesos_rapidos`, un objeto con `acciones` (hasta t
 La orientación diferencia significado o propósito, pasos de uso y lectura de registros. Una pregunta conceptual usa solo los textos del catálogo. La identificación de la función precede a la autorización y a la selección de herramientas. Una función conocida pero restringida se señala expresamente, sin guías, destinos ni datos de ese apartado. Las selecciones de guías necesitan evidencia en la petición, la pantalla referida o el tema firmado. Las preguntas ambiguas aclaran el apartado. Una comparación puede explicar propósitos generales documentados de un apartado restringido, indicando que esa sesión carece de acceso. Solo devuelve guías y acciones de apartados autorizados.
 
 Cada guía puede incluir `diferencia`, además de propósito, requisitos, pasos y avisos. Los seguimientos conceptuales usan el tema firmado o la pantalla referida. «¿Qué hago después?» presenta el paso pertinente del mismo apartado, sin iniciar una operación clínica o administrativa automáticamente.
+
+
+## Videoconsultas
+
+CU37 reconoce la operación estructurada `videoconsultas` solo para paciente y médico, con períodos próxima, hoy, mañana, fecha o ahora. La explicación general de Teleconsulta usa la guía existente. La lectura muestra para cada cita fecha, hora, contraparte, estado de la cita y elegibilidad de sala. Las acciones `teleconsulta_medico` y `teleconsulta_paciente` incluyen `cita_id` cuando apuntan a una cita exacta. El modelo no proporciona ese identificador, participantes ni destinos. Los seguimientos conservan la operación y filtros firmados.

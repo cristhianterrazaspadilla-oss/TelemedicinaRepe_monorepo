@@ -282,7 +282,7 @@ def obtener_cita_por_id(
     return cita
 
 
-def _alcance_listado(db, query, tenant_id, current_user):
+def alcance_listado_citas(db, query, tenant_id, current_user):
     if tenant_id is not None:
         query = query.filter(Cita.id_clinica == tenant_id, Paciente.id_clinica == tenant_id)
     if tenant_id is None or current_user is None:
@@ -300,7 +300,7 @@ def resumir_citas(
     db: Session, user: Usuario, tenant_id: int, *, fecha: date | None, desde: datetime | None,
     estado: str | None, offset: int, limite: int,
 ):
-    stmt = _alcance_listado(
+    stmt = alcance_listado_citas(
         db, select(Cita).join(Cita.paciente).join(Cita.medico).options(
             joinedload(Cita.medico).joinedload(Medico.usuario), joinedload(Cita.especialidad),
         ), tenant_id, user,
@@ -346,7 +346,7 @@ def listar_citas(
             joinedload(Cita.especialidad),
         )
     )
-    query = _alcance_listado(db, query, tenant_id, current_user)
+    query = alcance_listado_citas(db, query, tenant_id, current_user)
 
     if q and q.strip():
         search = f"%{q.strip()}%"

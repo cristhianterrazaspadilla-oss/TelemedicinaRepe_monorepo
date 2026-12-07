@@ -52,20 +52,25 @@ class HelpRecord(BaseModel):
     detalle: str | None = None
 
 
-Operation = Literal["citas", "agenda", "documentos", "espera"]
+Operation = Literal["citas", "agenda", "documentos", "espera", "videoconsultas"]
 
 
 class QuerySelection(BaseModel):
     model_config = ConfigDict(extra="forbid")
     operacion: Operation
-    periodo: Literal["proximas", "hoy", "manana", "fecha"] | None = None
+    periodo: Literal["proximas", "hoy", "manana", "fecha", "ahora"] | None = None
     estado: Literal["PENDIENTE", "CONFIRMADA", "COMPLETADA", "CANCELADA"] | None = None
     seguimiento: Literal["siguiente", "mas", "todas"] | None = None
     limite: int | None = Field(default=None, ge=1, le=8)
 
     @model_validator(mode="after")
     def applicable_filters(self) -> Self:
-        if self.operacion not in {"citas", "agenda"} and (self.periodo or self.estado):
+        if self.operacion == "videoconsultas":
+            if self.estado or self.seguimiento:
+                raise ValueError("La videoconsulta admite período y límite")
+        elif self.periodo == "ahora":
+            raise ValueError("El período ahora solo aplica a videoconsultas")
+        elif self.operacion not in {"citas", "agenda"} and (self.periodo or self.estado):
             raise ValueError("La operación no admite período ni estado de cita")
         return self
 
@@ -73,6 +78,7 @@ class QuerySelection(BaseModel):
 class QueryContext(BaseModel):
     operacion: Operation
     filtros: QueryFilters
+    solo_actual: bool = False
     offset: int = Field(default=0, ge=0, le=40)
     por_aclarar: list[Literal["fecha", "estado"]] = Field(default_factory=list, max_length=2)
 
@@ -82,6 +88,7 @@ class HelpAction(BaseModel):
     id: str
     etiqueta: str
     filtros: QueryFilters | None = None
+    cita_id: int | None = Field(default=None, gt=0)
 
 
 class QuickAccess(BaseModel):

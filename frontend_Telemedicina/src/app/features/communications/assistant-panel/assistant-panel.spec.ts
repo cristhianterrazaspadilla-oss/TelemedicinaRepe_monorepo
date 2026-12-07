@@ -218,6 +218,30 @@ describe('Panel de ayuda y reservas', () => {
     http.verify();
   });
 
+  it('abre la cita exacta de CU15 y rechaza destinos ajenos con cita_id', async () => {
+    const { fixture, http, click, request, send } = await openBookingPanel(false);
+    const navigate = vi.spyOn(TestBed.inject(Router), 'navigateByUrl').mockResolvedValue(true);
+    await send('¿Tengo una videoconsulta próxima?');
+    request('POST', '/ayuda').flush(helpReply({
+      intencion: 'consultar',
+      contexto: 'videoconsultas-firmadas',
+      acciones: [
+        { tipo: 'abrir', id: 'teleconsulta_paciente', etiqueta: 'Abrir videoconsulta 10', cita_id: 10 },
+        { tipo: 'abrir', id: 'mis_documentos', etiqueta: 'Destino inválido', cita_id: 10 },
+        { tipo: 'abrir', id: 'teleconsulta_medico', etiqueta: 'Identificador inválido', cita_id: -1 },
+      ],
+    }));
+    fixture.detectChanges();
+    click('Destino inválido');
+    click('Identificador inválido');
+    expect(navigate).not.toHaveBeenCalled();
+    click('Abrir videoconsulta 10');
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('/citas/10/teleconsulta');
+    expect(assistantScreen('/admin/teleconsulta/10')).toBe('teleconsulta_medico');
+    expect(assistantScreen('/citas/10/teleconsulta')).toBe('teleconsulta_paciente');
+    http.verify();
+  });
+
   it.each(['botón', 'texto'])('navega con los filtros por %s sin perder la reserva', async (entry) => {
     const { fixture, http, click, root, request, send } = await openBookingPanel();
     const router = TestBed.inject(Router);

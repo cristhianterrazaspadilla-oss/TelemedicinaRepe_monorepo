@@ -5,8 +5,9 @@ from fastapi import HTTPException
 
 from app.core import conversational_ai
 from .catalog import AUTHENTICATED, CATALOG, PURPOSES
-from .queries import CLARIFICATION_PROMPTS, QueryActor, allows_query, execute, listing_action, query_fragment, query_hint
-from .schemas import Guide, GuideSelection, HelpAction, HelpRequest, HelpResponse, Operation, QueryContext, QuickAccess
+from .queries import CLARIFICATION_PROMPTS, WRITE_OR_FOREIGN, QueryActor, allows_query, execute, listing_action, query_fragment, query_hint
+from .schemas import Guide, GuideSelection, HelpAction, HelpRequest, HelpResponse, Operation, QueryContext, QuerySelection, QuickAccess
+from . import video
 from .topics import CONCEPTUAL, NEXT_STEP, identify_topics
 
 logger = logging.getLogger(__name__)
@@ -188,6 +189,7 @@ def answer(
                 "agenda": "tu agenda por fecha",
                 "documentos": "los documentos disponibles para tu sesión",
                 "espera": "la lista de espera",
+                "videoconsultas": "tus videoconsultas",
             }
             reads = [labels[key] for key in operations]
             if reads:
@@ -280,6 +282,8 @@ def answer(
     matches = [guide for guide in subjects if guide.id in available]
     denied = [guide for guide in subjects if guide.id not in available]
     follow_up = bool(FOLLOW_UP.match(question))
+    video_hint = (video.hint(question, previous_query)
+                  if "videoconsultas" in operations and not WRITE_OR_FOREIGN.search(question) else None)
 
     if COMPARISON.search(question):
         if len(subjects) == 2:
@@ -292,9 +296,9 @@ def answer(
                                 acciones=[_guide_action(guide) for guide in matches], puede_reservar=can_book)
         return clarify(matches[:3], intro="¿Qué dos apartados quieres comparar?")
 
-    if denied and not matches:
+    if denied and not matches and not video_hint:
         return restricted(denied)
-    if denied:
+    if denied and not video_hint:
         options = ", ".join(guide.titulo for guide in matches)
         return clarify(matches[:3], intro=f"{restricted(denied).mensaje} ¿Quieres ayuda sobre {options}?")
 
@@ -315,12 +319,17 @@ def answer(
                        if not targets else "")
 
     asks_for_list = bool(OPEN_QUERY_LIST.fullmatch(question))
-    if asks_for_list or (follow_up and not matches):
+    if (asks_for_list or (follow_up and not matches)) and not video_hint:
         if query_actor and previous_query and previous_query.operacion in operations:
             if previous_query.por_aclarar:
                 result = HelpResponse(mensaje=CLARIFICATION_PROMPTS[previous_query.por_aclarar[0]],
                                       intencion="aclarar", puede_reservar=can_book)
             else:
+                if previous_query.operacion == "videoconsultas":
+                    reply, reply._query = execute(question, QuerySelection(operacion="videoconsultas"),
+                                                 query_actor, previous_query)
+                    reply.puede_reservar = can_book
+                    return reply
                 action = listing_action(previous_query, query_actor)
                 result = HelpResponse(mensaje="Puedes abrir el listado con los filtros de tu consulta.",
                                       intencion="abrir", acciones=[action], puede_reservar=can_book)
@@ -338,7 +347,7 @@ def answer(
                for guide in matches) <= 1:
             matches = [available[request.pantalla]]
 
-    hint = query_hint(question, previous_query) if query_actor else None
+    hint = video_hint or (query_hint(question, previous_query) if query_actor else None)
 
     if len(matches) > 1 and not hint:
         return clarify(matches[:3])
@@ -362,7 +371,7 @@ def answer(
     rejected = None
     candidate = None
     if isinstance(selection, GuideSelection):
-        accepts_query = bool(operations and allows_query(question)
+        accepts_query = bool(operations and (video_hint or allows_query(question))
                              and (previous_query or not query_fragment(question)))
         rejected = _selection_rejection(
             selection, available, [guide.id for guide in matches],
@@ -381,7 +390,10 @@ def answer(
     if query_actor and (candidate or hint):
         query = candidate or hint
         if candidate and hint:
-            query = candidate.model_copy(update={"seguimiento": hint.seguimiento})
+            query = candidate.model_copy(update={
+                "seguimiento": hint.seguimiento,
+                "periodo": hint.periodo if hint.operacion == "videoconsultas" else candidate.periodo,
+            })
         reply, reply._query = execute(question, query, query_actor, previous_query)
         reply.fuente = "gemini" if candidate else "estatica"
         reply.puede_reservar = can_book

@@ -1,13 +1,13 @@
 from fastapi import APIRouter, Depends, status, Query, Request, HTTPException
-from sqlalchemy import select, or_
 from sqlalchemy.orm import Session
 from typing import List, Optional
 from app.core.database import get_db
 from app.modules.auth.dependencies import get_current_user, get_required_tenant_id, get_current_tenant_id
 from app.modules.auth.models import Usuario
 from app.modules.appointments.models import Cita
-from app.modules.communications import service
+from app.modules.communications import service, teleconsulta_access
 from app.modules.communications.schemas import (
+    AccesoTeleconsultaDTO,
     TeleconsultaViewDTO,
     ChatMessageDTO,
     SendChatMessageCommand,
@@ -22,15 +22,26 @@ from app.modules.communications.schemas import (
 router = APIRouter(prefix="/citas", tags=["Teleconsulta y Chat (CU15)"])
 
 
-def require_clinical_appointment_access(id_cita: str, db: Session = Depends(get_db),
-        user: Usuario = Depends(get_current_user), tenant: int = Depends(get_required_tenant_id)):
-    """Also protect legacy realtime endpoints so CU35 cannot be bypassed anonymously."""
-    appointment = db.scalar(select(Cita).where(Cita.id_cita == service._normalizar_id_cita(id_cita),
-        or_(Cita.id_clinica == tenant, Cita.id_clinica.is_(None))))
-    if appointment is None:
-        raise HTTPException(404, 'Cita no encontrada en esta entidad')
-    service._verificar_acceso_cita(appointment, user)
-    return user
+def require_clinical_appointment_access(
+    id_cita: int, db: Session = Depends(get_db),
+    user: Usuario = Depends(get_current_user), tenant: int = Depends(get_required_tenant_id),
+) -> tuple[Cita, str, Usuario]:
+    cita, role = teleconsulta_access.buscar_participante(db, user, tenant, id_cita)
+    return cita, "DOCTOR" if role == "MEDICO" else role, user
+
+
+def require_virtual_appointment(context=Depends(require_clinical_appointment_access)):
+    if not teleconsulta_access.es_virtual(context[0]) or not context[0].medico or context[0].medico.id_clinica != context[0].id_clinica:
+        raise HTTPException(404, "Videoconsulta no encontrada")
+    return context
+
+
+@router.get("/{id_cita}/teleconsulta/acceso", response_model=AccesoTeleconsultaDTO)
+def acceso_teleconsulta(
+    id_cita: int, db: Session = Depends(get_db), user: Usuario = Depends(get_current_user),
+    tenant: int = Depends(get_required_tenant_id),
+):
+    return teleconsulta_access.acceso_por_cita(db, user, tenant, id_cita)
 
 
 @router.get(
@@ -170,48 +181,23 @@ def enviar_mensaje_chat(
     return service.enviar_mensaje_chat(db, id_cita, command, current_user, tenant_id)
 
 
-@router.get(
-    "/{id_cita}/presencia",
-    dependencies=[Depends(require_clinical_appointment_access)],
-    response_model=PresenciaTeleconsultaDTO,
-    summary="Obtener estado de presencia de la teleconsulta en tiempo real",
-)
+@router.get("/{id_cita}/presencia", response_model=PresenciaTeleconsultaDTO)
 def obtener_presencia_teleconsulta(
-    id_cita: str,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db), context=Depends(require_virtual_appointment),
 ):
-    data = service.obtener_presencia_teleconsulta(db, id_cita)
-    return PresenciaTeleconsultaDTO(**data)
+    return service.obtener_presencia_teleconsulta(db, context[0])
 
 
-@router.post(
-    "/{id_cita}/presencia",
-    dependencies=[Depends(require_clinical_appointment_access)],
-    response_model=PresenciaTeleconsultaDTO,
-    summary="Actualizar presencia del doctor o paciente en la teleconsulta",
-)
+@router.post("/{id_cita}/presencia", response_model=PresenciaTeleconsultaDTO)
 def actualizar_presencia_teleconsulta(
-    id_cita: str,
-    command: ActualizarPresenciaCommand,
-    request: Request,
-    db: Session = Depends(get_db),
+    command: ActualizarPresenciaCommand, db: Session = Depends(get_db),
+    context=Depends(require_virtual_appointment),
 ):
-    uid_conectado = None
-    try:
-        auth_hdr = request.headers.get("Authorization") or ""
-        if auth_hdr.lower().startswith("bearer "):
-            from app.core.security import decode_access_token
-            token_str = auth_hdr.split(" ", 1)[1].strip()
-            payload_jwt = decode_access_token(token_str)
-            if payload_jwt and payload_jwt.get("sub"):
-                uid_conectado = int(payload_jwt["sub"])
-    except Exception:
-        pass
-
-    data = service.actualizar_presencia_teleconsulta(
-        db, id_cita, command.rol, command.conectado, command.nombre, id_usuario=uid_conectado
-    )
-    return PresenciaTeleconsultaDTO(**data)
+    cita, role, user = context
+    command_role = command.rol.upper()
+    if command_role != role and not (role == "DOCTOR" and command_role == "FINALIZAR" and not command.conectado):
+        raise HTTPException(403, "El rol no corresponde al participante")
+    return service.actualizar_presencia_teleconsulta(db, cita, command_role, command.conectado, user)
 
 
 @router.post(
@@ -238,63 +224,60 @@ def emitir_receta_teleconsulta_endpoint(
     )
 
 
-@router.get(
-    "/{id_cita}/chat/realtime",
-    dependencies=[Depends(require_clinical_appointment_access)],
-    response_model=List[MensajeRealtimeDTO],
-    summary="Obtener mensajes de chat en tiempo real",
-)
-def obtener_mensajes_tiempo_real(id_cita: str):
-    return service.obtener_mensajes_tiempo_real(id_cita)
+@router.get("/{id_cita}/chat/realtime", response_model=List[MensajeRealtimeDTO])
+def obtener_mensajes_tiempo_real(context=Depends(require_virtual_appointment)):
+    return service.obtener_mensajes_tiempo_real(context[0].id_cita)
 
 
-@router.post(
-    "/{id_cita}/chat/realtime",
-    dependencies=[Depends(require_clinical_appointment_access)],
-    response_model=List[MensajeRealtimeDTO],
-    summary="Enviar mensaje de chat en tiempo real",
-)
-def guardar_mensaje_tiempo_real(id_cita: str, mensaje: MensajeRealtimeDTO):
-    return service.guardar_mensaje_tiempo_real(id_cita, mensaje.model_dump())
+@router.post("/{id_cita}/chat/realtime", response_model=List[MensajeRealtimeDTO])
+def guardar_mensaje_tiempo_real(
+    mensaje: MensajeRealtimeDTO, db: Session = Depends(get_db), context=Depends(require_virtual_appointment),
+):
+    cita, role, user = context
+    if teleconsulta_access.estado_acceso(db, cita, teleconsulta_access.ahora_local()) != "DISPONIBLE":
+        raise HTTPException(409, "La sala ya no está disponible")
+    data = mensaje.model_dump()
+    data.update(esDoctor=role == "DOCTOR", esSistema=False,
+                remitente=f"{user.nombres} {user.apellidos or ''}".strip())
+    return service.guardar_mensaje_tiempo_real(cita.id_cita, data)
 
 
-@router.post(
-    "/{id_cita}/webrtc/signal",
-    dependencies=[Depends(require_clinical_appointment_access)],
-    response_model=WebrtcSignalDTO,
-    summary="Enviar señal WebRTC (Offer, Answer, ICE Candidate, Pantalla)",
-)
-def enviar_senal_webrtc(id_cita: str, command: WebrtcSignalCommand):
-    res = service.registrar_senal_webrtc(
-        id_cita,
-        command.de,
-        command.para,
-        command.tipo,
-        command.data,
-        peer_id=command.peerId,
-        target_peer_id=command.targetPeerId,
+@router.post("/{id_cita}/webrtc/signal", response_model=WebrtcSignalDTO)
+def enviar_senal_webrtc(
+    command: WebrtcSignalCommand, db: Session = Depends(get_db), context=Depends(require_virtual_appointment),
+):
+    cita, role, _ = context
+    other = "PACIENTE" if role == "DOCTOR" else "DOCTOR"
+    if command.de.upper() != role or command.para.upper() != other:
+        raise HTTPException(403, "La señal no corresponde al participante")
+    if command.tipo.upper() == "FINALIZAR_CONSULTA":
+        raise HTTPException(403, "Finaliza la consulta desde el control de la sala")
+    if teleconsulta_access.estado_acceso(db, cita, teleconsulta_access.ahora_local()) != "DISPONIBLE":
+        raise HTTPException(409, "La sala ya no está disponible")
+    if not service.participante_conectado(cita.id_cita, role):
+        raise HTTPException(409, "Entra a la sala antes de enviar señales")
+    return service.registrar_senal_webrtc(
+        cita.id_cita, role, other, command.tipo, command.data,
+        peer_id=command.peerId, target_peer_id=command.targetPeerId,
     )
-    return WebrtcSignalDTO(**res)
 
 
-@router.get(
-    "/{id_cita}/webrtc/signal",
-    dependencies=[Depends(require_clinical_appointment_access)],
-    response_model=List[WebrtcSignalDTO],
-    summary="Obtener señales WebRTC pendientes para un rol",
-)
-def obtener_senales_webrtc(id_cita: str, para: str = Query(..., description="DOCTOR o PACIENTE")):
-    lista = service.obtener_senales_webrtc(id_cita, para)
-    return [WebrtcSignalDTO(**s) for s in lista]
+@router.get("/{id_cita}/webrtc/signal", response_model=List[WebrtcSignalDTO])
+def obtener_senales_webrtc(para: str = Query(...), context=Depends(require_virtual_appointment)):
+    cita, role, _ = context
+    if para.upper() != role:
+        raise HTTPException(403, "Las señales no corresponden al participante")
+    if not service.participante_conectado(cita.id_cita, role):
+        return []
+    return service.obtener_senales_webrtc(cita.id_cita, role)
 
 
-@router.delete(
-    "/{id_cita}/webrtc/signal",
-    dependencies=[Depends(require_clinical_appointment_access)],
-    summary="Limpiar señales WebRTC al cerrar la sala",
-)
-def limpiar_senales_webrtc(id_cita: str):
-    service.limpiar_senales_webrtc(id_cita)
+@router.delete("/{id_cita}/webrtc/signal")
+def limpiar_senales_webrtc(context=Depends(require_virtual_appointment)):
+    cita, role, _ = context
+    if role != "DOCTOR":
+        raise HTTPException(403, "Solo el médico puede limpiar las señales de la sala")
+    service.limpiar_senales_webrtc(cita.id_cita)
     return {"ok": True}
 
 

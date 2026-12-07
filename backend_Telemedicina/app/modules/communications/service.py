@@ -1,8 +1,10 @@
 from app.core.config import settings
 import re
 from datetime import datetime
+from time import monotonic
 from typing import List, Optional, Union
 from fastapi import HTTPException, status
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 from app.modules.appointments.models import Cita
 from app.modules.medical_records.models import Paciente
@@ -354,204 +356,123 @@ def enviar_mensaje_chat(
 # =========================================================================
 # SINCRONIZACIÓN EN TIEMPO REAL (PRESENCIA, CHAT Y SEÑALIZACIÓN WEBRTC P2P)
 # =========================================================================
-# Además de indexar por id_cita, mantenemos una sala global activa (key 0)
-# para que cuando se pruebe localmente entre Doctor (ej. idCita=42) y
-# Paciente (ej. idCita='CITA-CAR-014' o idCita=14) ambos coincidan siempre.
-SALA_GLOBAL_KEY = 0
+# Señales efímeras por cita. La autorización se verifica en el router.
 ESTADO_PRESENCIA_TELECONSULTA: dict = {}
 MENSAJES_TIEMPO_REAL_TELECONSULTA: dict = {}
-SENALES_WEBRTC_GLOBAL: dict = {}
+SENALES_WEBRTC_POR_CITA: dict = {}
 CONTADOR_SENALES_WEBRTC: int = 0
 
 
-def _estado_presencia_base(id_num: int) -> dict:
+def participante_conectado(id_cita: int, role: str) -> bool:
+    estado = ESTADO_PRESENCIA_TELECONSULTA.get(id_cita, {})
+    clave = "doctor" if role == "DOCTOR" else "paciente"
+    return bool(estado.get(f"{clave}_conectado") and
+                monotonic() - estado.get(f"{clave}_latido", 0) < settings.TELECONSULTA_HEARTBEAT_TIMEOUT_SECONDS)
+
+
+def obtener_presencia_teleconsulta(db: Session, cita: Cita) -> dict:
+    from .teleconsulta_access import sesion_de_cita
+
+    sesion = sesion_de_cita(db, cita)
+    estado = ESTADO_PRESENCIA_TELECONSULTA.get(cita.id_cita, {})
+    finalizada = bool(sesion and (sesion.estado == "FINALIZADA" or sesion.fecha_fin))
+    medico = not finalizada and participante_conectado(cita.id_cita, "DOCTOR")
+    paciente = not finalizada and participante_conectado(cita.id_cita, "PACIENTE")
     return {
-        "id_cita": id_num,
-        "doctor_conectado": False,
-        "paciente_conectado": False,
-        "doctor_nombre": "Dr. Roberto Gómez Flores",
-        "paciente_nombre": "Mateo Valdez Quiroga",
-        "estado": "EN_ESPERA",
+        "id_cita": cita.id_cita,
+        "doctor_conectado": medico,
+        "paciente_conectado": paciente,
+        "doctor_nombre": estado.get("doctor_nombre"),
+        "paciente_nombre": estado.get("paciente_nombre"),
+        "estado": "FINALIZADA" if finalizada else "EN_CURSO" if medico and paciente else "EN_ESPERA",
     }
 
 
-def obtener_presencia_teleconsulta(db: Session, id_cita: Union[int, str]) -> dict:
-    id_num = _normalizar_id_cita(id_cita)
-    global_state = ESTADO_PRESENCIA_TELECONSULTA.get(SALA_GLOBAL_KEY)
-    cita_state = ESTADO_PRESENCIA_TELECONSULTA.get(id_num)
-
-    if not cita_state:
-        doc_con = False
-        pac_con = False
-        estado = "EN_ESPERA"
-        try:
-            from app.modules.communications.models import SesionTeleconsulta
-            sesion = db.query(SesionTeleconsulta).filter(SesionTeleconsulta.id_cita == id_num).first()
-            if sesion:
-                doc_con = bool(sesion.doctor_conectado)
-                pac_con = bool(sesion.paciente_conectado)
-                estado = sesion.estado or "EN_ESPERA"
-        except Exception:
-            pass
-
-        cita_state = _estado_presencia_base(id_num)
-        cita_state["doctor_conectado"] = doc_con
-        cita_state["paciente_conectado"] = pac_con
-        cita_state["estado"] = estado
-        ESTADO_PRESENCIA_TELECONSULTA[id_num] = cita_state
-
-    # Combinar con el estado global activo para garantizar conexión entre doctor y paciente
-    if global_state:
-        ahora_ts = datetime.now().timestamp()
-        fin_ts = max(float(cita_state.get("finalizada_ts", 0) or 0), float(global_state.get("finalizada_ts", 0) or 0))
-        if fin_ts > 0 and (ahora_ts - fin_ts) < 2.5:
-            return {
-                "id_cita": id_num,
-                "doctor_conectado": False,
-                "paciente_conectado": False,
-                "doctor_nombre": global_state.get("doctor_nombre") or cita_state.get("doctor_nombre"),
-                "paciente_nombre": global_state.get("paciente_nombre") or cita_state.get("paciente_nombre"),
-                "estado": "FINALIZADA",
-            }
-        doc_activo = bool(cita_state.get("doctor_conectado") or global_state.get("doctor_conectado"))
-        pac_activo = bool(cita_state.get("paciente_conectado") or global_state.get("paciente_conectado"))
-        estado_comb = "EN_CURSO" if (doc_activo and pac_activo) else "EN_ESPERA"
-        return {
-            "id_cita": id_num,
-            "doctor_conectado": doc_activo,
-            "paciente_conectado": pac_activo,
-            "doctor_nombre": global_state.get("doctor_nombre") or cita_state.get("doctor_nombre"),
-            "paciente_nombre": global_state.get("paciente_nombre") or cita_state.get("paciente_nombre"),
-            "estado": estado_comb,
-        }
-
-    return cita_state
-
-
 def actualizar_presencia_teleconsulta(
-    db: Session,
-    id_cita: Union[int, str],
-    rol: str,
-    conectado: bool,
-    nombre: Optional[str] = None,
-    id_usuario: Optional[int] = None,
+    db: Session, cita: Cita, rol: str, conectado: bool, user: Usuario,
 ) -> dict:
-    id_num = _normalizar_id_cita(id_cita)
-    actual = ESTADO_PRESENCIA_TELECONSULTA.get(id_num) or _estado_presencia_base(id_num)
-    global_actual = ESTADO_PRESENCIA_TELECONSULTA.get(SALA_GLOBAL_KEY) or _estado_presencia_base(SALA_GLOBAL_KEY)
+    from .models import SesionTeleconsulta
+    from .teleconsulta_access import ahora_local, buscar_participante, es_virtual, estado_acceso, sesion_de_cita
 
-    rol_up = (rol or "").upper()
-    ahora_ts = datetime.now().timestamp()
+    id_cita = cita.id_cita
+    # Serializa entrada y fin para la misma cita con la fila existente.
+    clinic = cita.id_clinica
+    locked = db.scalar(
+        select(Cita).where(Cita.id_cita == id_cita, Cita.id_clinica == clinic)
+        .with_for_update().execution_options(populate_existing=True)
+    )
+    if locked is None:
+        raise HTTPException(404, "Cita no encontrada")
+    cita, _ = buscar_participante(db, user, clinic, id_cita)
+    if not es_virtual(cita):
+        raise HTTPException(404, "Videoconsulta no encontrada")
+    sesion = sesion_de_cita(db, cita)
+    now = ahora_local()
+    if conectado and estado_acceso(db, cita, now) != "DISPONIBLE":
+        raise HTTPException(409, "La sala ya no está disponible")
+    if sesion and (sesion.estado == "FINALIZADA" or sesion.fecha_fin):
+        return obtener_presencia_teleconsulta(db, cita)
+    if sesion is None and not conectado:
+        return obtener_presencia_teleconsulta(db, cita)
+    if sesion is None:
+        sesion = SesionTeleconsulta(
+            id_cita=id_cita, id_clinica=cita.id_clinica, id_medico=cita.id_medico,
+            id_paciente=cita.id_paciente, fecha_inicio=now,
+        )
+        db.add(sesion)
 
-    if "FIN" in rol_up:
-        for target in (actual, global_actual):
-            target["doctor_conectado"] = False
-            target["paciente_conectado"] = False
-            target["estado"] = "FINALIZADA"
-            target["finalizada_ts"] = ahora_ts
-        ESTADO_PRESENCIA_TELECONSULTA[id_num] = actual
-        ESTADO_PRESENCIA_TELECONSULTA[SALA_GLOBAL_KEY] = global_actual
-        # Limpiar frames de video, ofertas, respuestas y mensajes en memoria para que al volver a entrar esté como al inicio
-        SENALES_WEBRTC_GLOBAL[id_num] = []
-        SENALES_WEBRTC_GLOBAL[SALA_GLOBAL_KEY] = []
-        MENSAJES_TIEMPO_REAL_TELECONSULTA[id_num] = []
-        MENSAJES_TIEMPO_REAL_TELECONSULTA[SALA_GLOBAL_KEY] = []
-        registrar_senal_webrtc(id_num, "DOCTOR", "PACIENTE", "FINALIZAR_CONSULTA", {"finalizada": True})
-        return obtener_presencia_teleconsulta(db, id_num)
-
-    for target in (actual, global_actual):
-        if "DOC" in rol_up or "MED" in rol_up:
-            estaba_finalizada = float(target.get("finalizada_ts", 0) or 0) > 0 or target.get("estado") == "FINALIZADA"
-            target["doctor_conectado"] = bool(conectado)
-            if conectado:
-                target["finalizada_ts"] = 0
-                if estaba_finalizada:
-                    target["paciente_conectado"] = False
-                    SENALES_WEBRTC_GLOBAL[id_num] = []
-                    SENALES_WEBRTC_GLOBAL[SALA_GLOBAL_KEY] = []
-            else:
-                for key in (id_num, SALA_GLOBAL_KEY):
-                    if key in SENALES_WEBRTC_GLOBAL:
-                        SENALES_WEBRTC_GLOBAL[key] = [
-                            s for s in SENALES_WEBRTC_GLOBAL[key]
-                            if not (s.get("de") == "DOCTOR" and s.get("tipo") != "FINALIZAR_CONSULTA")
-                        ]
-            if nombre:
-                target["doctor_nombre"] = nombre
-        elif "PAC" in rol_up:
-            fin_ts = float(target.get("finalizada_ts", 0) or 0)
-            if fin_ts > 0 and (ahora_ts - fin_ts) < 2.5 and conectado:
-                continue
-            if conectado:
-                target["finalizada_ts"] = 0
-                if id_usuario:
-                    target["paciente_id_usuario"] = int(id_usuario)
-            target["paciente_conectado"] = bool(conectado)
-            if not conectado:
-                for key in (id_num, SALA_GLOBAL_KEY):
-                    if key in SENALES_WEBRTC_GLOBAL:
-                        SENALES_WEBRTC_GLOBAL[key] = [
-                            s for s in SENALES_WEBRTC_GLOBAL[key]
-                            if s.get("de") != "PACIENTE"
-                        ]
-            if nombre:
-                target["paciente_nombre"] = nombre
-
-        if target["doctor_conectado"] and target["paciente_conectado"]:
-            target["estado"] = "EN_CURSO"
-        else:
-            target["estado"] = "EN_ESPERA"
-
-    ESTADO_PRESENCIA_TELECONSULTA[id_num] = actual
-    ESTADO_PRESENCIA_TELECONSULTA[SALA_GLOBAL_KEY] = global_actual
-
+    estado = {**ESTADO_PRESENCIA_TELECONSULTA.get(id_cita, {})}
+    if rol == "FINALIZAR":
+        sesion.fecha_fin = now
+        estado.update(estado="FINALIZADA", doctor_conectado=False, paciente_conectado=False)
+    else:
+        clave = "doctor" if rol == "DOCTOR" else "paciente"
+        nuevo_ingreso = conectado and not participante_conectado(id_cita, rol)
+        estado[f"{clave}_latido"] = monotonic()
+        estado[f"{clave}_conectado"] = conectado
+        estado[f"{clave}_nombre"] = f"{user.nombres} {user.apellidos or ''}".strip()
+        if rol == "PACIENTE":
+            estado["paciente_id_usuario"] = user.id_usuario
+        estado["estado"] = ("EN_CURSO" if estado.get("doctor_conectado") and estado.get("paciente_conectado")
+                            else "EN_ESPERA")
+    sesion.estado = estado["estado"]
+    sesion.doctor_conectado = estado.get("doctor_conectado", False)
+    sesion.paciente_conectado = estado.get("paciente_conectado", False)
+    ESTADO_PRESENCIA_TELECONSULTA[id_cita] = estado
     try:
-        from app.modules.communications.models import SesionTeleconsulta
-        sesion = db.query(SesionTeleconsulta).filter(SesionTeleconsulta.id_cita == id_num).first()
-        if sesion:
-            sesion.doctor_conectado = actual["doctor_conectado"]
-            sesion.paciente_conectado = actual["paciente_conectado"]
-            sesion.estado = actual["estado"]
-            db.commit()
+        db.commit()
     except Exception:
-        db.rollback()
-
-    from app.modules.communications.notificaciones.hooks import notificar_presencia_teleconsulta
-    notificar_presencia_teleconsulta(db, id_num, rol=rol, conectado=conectado, nombre=nombre)
-
-    return obtener_presencia_teleconsulta(db, id_num)
-
-
-def obtener_mensajes_tiempo_real(id_cita: Union[int, str]) -> list:
-    id_num = _normalizar_id_cita(id_cita)
-    lista_cita = MENSAJES_TIEMPO_REAL_TELECONSULTA.get(id_num, [])
-    lista_global = MENSAJES_TIEMPO_REAL_TELECONSULTA.get(SALA_GLOBAL_KEY, [])
-
-    vistos = set()
-    combinados = []
-    for m in lista_cita + lista_global:
-        mid = m.get("id")
-        if mid and mid not in vistos:
-            vistos.add(mid)
-            combinados.append(m)
-    return combinados
+        ESTADO_PRESENCIA_TELECONSULTA.pop(id_cita, None)
+        raise
+    if rol == "FINALIZAR":
+        limpiar_senales_webrtc(id_cita)
+        MENSAJES_TIEMPO_REAL_TELECONSULTA.pop(id_cita, None)
+        registrar_senal_webrtc(id_cita, "DOCTOR", "PACIENTE", "FINALIZAR_CONSULTA", {"finalizada": True})
+    else:
+        if not conectado:
+            SENALES_WEBRTC_POR_CITA[id_cita] = [
+                senal for senal in SENALES_WEBRTC_POR_CITA.get(id_cita, []) if senal["de"] != rol
+            ]
+        if nuevo_ingreso and settings.OUTBOX_ENTREGA_ACTIVA:
+            from .notificaciones.hooks import notificar_presencia_teleconsulta
+            notificar_presencia_teleconsulta(db, id_cita, rol=rol, conectado=conectado, nombre=estado[f"{clave}_nombre"])
+    return obtener_presencia_teleconsulta(db, cita)
 
 
-def guardar_mensaje_tiempo_real(id_cita: Union[int, str], mensaje: dict) -> list:
-    id_num = _normalizar_id_cita(id_cita)
-    for key in (id_num, SALA_GLOBAL_KEY):
-        if key not in MENSAJES_TIEMPO_REAL_TELECONSULTA:
-            MENSAJES_TIEMPO_REAL_TELECONSULTA[key] = []
-        lista = MENSAJES_TIEMPO_REAL_TELECONSULTA[key]
-        if not any(m.get("id") == mensaje.get("id") for m in lista):
-            lista.append(mensaje)
-            if len(lista) > 100:
-                MENSAJES_TIEMPO_REAL_TELECONSULTA[key] = lista[-100:]
-    return obtener_mensajes_tiempo_real(id_num)
+def obtener_mensajes_tiempo_real(id_cita: int) -> list:
+    return MENSAJES_TIEMPO_REAL_TELECONSULTA.get(id_cita, [])
+
+
+def guardar_mensaje_tiempo_real(id_cita: int, mensaje: dict) -> list:
+    lista = MENSAJES_TIEMPO_REAL_TELECONSULTA.setdefault(id_cita, [])
+    if not any(item["id"] == mensaje["id"] for item in lista):
+        lista.append(mensaje)
+        del lista[:-100]
+    return lista
 
 
 def registrar_senal_webrtc(
-    id_cita: Union[int, str],
+    id_cita: int,
     de: str,
     para: str,
     tipo: str,
@@ -561,7 +482,7 @@ def registrar_senal_webrtc(
 ) -> dict:
     global CONTADOR_SENALES_WEBRTC
     CONTADOR_SENALES_WEBRTC += 1
-    id_num = _normalizar_id_cita(id_cita)
+    id_num = id_cita
 
     de_up = (de or "").upper()
     para_up = (para or "").upper()
@@ -578,68 +499,51 @@ def registrar_senal_webrtc(
         "timestamp": datetime.now().isoformat(),
     }
 
-    for key in {id_num, SALA_GLOBAL_KEY}:
-        if key not in SENALES_WEBRTC_GLOBAL:
-            SENALES_WEBRTC_GLOBAL[key] = []
+    lista = SENALES_WEBRTC_POR_CITA.setdefault(id_num, [])
+    # Al iniciar una nueva oferta (OFFER), limpiar ofertas, respuestas y candidatos antiguos
+    # para evitar colisiones SDP con sesiones anteriores
+    if tipo_up == "OFFER":
+        lista[:] = [
+            s for s in lista
+            if s["tipo"] not in ("OFFER", "ANSWER", "CANDIDATE")
+        ]
+    elif tipo_up == "ANSWER":
+        # Reemplazar respuestas anteriores del mismo rol y limpiar candidatos viejos del receptor
+        lista[:] = [
+            s for s in lista
+            if not (s["de"] == de_up and s["tipo"] in ("ANSWER", "CANDIDATE"))
+        ]
+    elif tipo_up == "JOIN":
+        lista[:] = [
+            s for s in lista
+            if not (s["de"] == de_up and s["tipo"] in ("JOIN", "ANSWER", "CANDIDATE"))
+        ]
+    elif tipo_up in ("VIDEO_FRAME", "AUDIO_CHUNK", "CAMARA_ESTADO", "MICROFONO_ESTADO", "PANTALLA_COMPARTIDA", "DETENER_PANTALLA"):
+        # Mantener únicamente el último frame/audio/estado de este emisor
+        lista[:] = [
+            s for s in lista
+            if not (s["de"] == de_up and s["tipo"] == tipo_up)
+        ]
 
-        lista = SENALES_WEBRTC_GLOBAL[key]
-
-        # Al iniciar una nueva oferta (OFFER), limpiar ofertas, respuestas y candidatos antiguos
-        # para evitar colisiones SDP con sesiones anteriores
-        if tipo_up == "OFFER":
-            lista[:] = [
-                s for s in lista
-                if s["tipo"] not in ("OFFER", "ANSWER", "CANDIDATE")
-            ]
-        elif tipo_up == "ANSWER":
-            # Reemplazar respuestas anteriores del mismo rol y limpiar candidatos viejos del receptor
-            lista[:] = [
-                s for s in lista
-                if not (s["de"] == de_up and s["tipo"] in ("ANSWER", "CANDIDATE"))
-            ]
-        elif tipo_up == "JOIN":
-            # Si el paciente o doctor envía un nuevo JOIN (acaba de entrar a la reunión), limpiar señales de fin anteriores
-            for k_pres in (id_num, SALA_GLOBAL_KEY):
-                if k_pres in ESTADO_PRESENCIA_TELECONSULTA:
-                    ESTADO_PRESENCIA_TELECONSULTA[k_pres]["finalizada_ts"] = 0
-                    if de_up == "PACIENTE":
-                        ESTADO_PRESENCIA_TELECONSULTA[k_pres]["paciente_conectado"] = True
-            # Limpiar JOINs anteriores del mismo rol y señales de cierre/respuestas obsoletas
-            lista[:] = [
-                s for s in lista
-                if not (s["de"] == de_up and s["tipo"] in ("JOIN", "ANSWER", "CANDIDATE"))
-                and s["tipo"] != "FINALIZAR_CONSULTA"
-            ]
-        elif tipo_up in ("VIDEO_FRAME", "AUDIO_CHUNK", "CAMARA_ESTADO", "MICROFONO_ESTADO", "PANTALLA_COMPARTIDA", "DETENER_PANTALLA"):
-            # Mantener únicamente el último frame/audio/estado de este emisor
-            lista[:] = [
-                s for s in lista
-                if not (s["de"] == de_up and s["tipo"] == tipo_up)
-            ]
-
-        lista.append(senal)
-        if len(lista) > 120:
-            SENALES_WEBRTC_GLOBAL[key] = lista[-120:]
+    lista.append(senal)
+    del lista[:-120]
 
     return senal
 
 
-def obtener_senales_webrtc(id_cita: Union[int, str], para: str) -> list:
-    id_num = _normalizar_id_cita(id_cita)
+def obtener_senales_webrtc(id_cita: int, para: str) -> list:
+    id_num = id_cita
     rol = (para or "").upper()
     ahora = datetime.now()
 
-    global_state = ESTADO_PRESENCIA_TELECONSULTA.get(SALA_GLOBAL_KEY) or {}
-    cita_state = ESTADO_PRESENCIA_TELECONSULTA.get(id_num) or {}
-    pac_activo = bool(cita_state.get("paciente_conectado") or global_state.get("paciente_conectado"))
-    doc_activo = bool(cita_state.get("doctor_conectado") or global_state.get("doctor_conectado"))
+    pac_activo = participante_conectado(id_num, "PACIENTE")
+    doc_activo = participante_conectado(id_num, "DOCTOR")
 
-    lista_cita = SENALES_WEBRTC_GLOBAL.get(id_num, [])
-    lista_global = SENALES_WEBRTC_GLOBAL.get(SALA_GLOBAL_KEY, [])
+    lista_cita = SENALES_WEBRTC_POR_CITA.get(id_num, [])
 
     vistos = set()
     resultado = []
-    for s in lista_cita + lista_global:
+    for s in lista_cita:
         if s.get("para") == rol and s.get("id") not in vistos:
             tipo_s = s.get("tipo")
             if tipo_s == "FINALIZAR_CONSULTA":
@@ -666,10 +570,9 @@ def obtener_senales_webrtc(id_cita: Union[int, str], para: str) -> list:
     return resultado
 
 
-def limpiar_senales_webrtc(id_cita: Union[int, str]) -> None:
-    id_num = _normalizar_id_cita(id_cita)
-    SENALES_WEBRTC_GLOBAL[id_num] = []
-    SENALES_WEBRTC_GLOBAL[SALA_GLOBAL_KEY] = []
+def limpiar_senales_webrtc(id_cita: int) -> None:
+    id_num = id_cita
+    SENALES_WEBRTC_POR_CITA[id_num] = []
 
 
 def emitir_receta_teleconsulta(
@@ -728,9 +631,8 @@ def emitir_receta_teleconsulta(
                 pacientes_destino.append(p)
 
     # 2a. Paciente conectado actualmente en la sala de teleconsulta (por id_usuario reportado en /presencia)
-    global_state = ESTADO_PRESENCIA_TELECONSULTA.get(SALA_GLOBAL_KEY) or {}
     cita_state = ESTADO_PRESENCIA_TELECONSULTA.get(id_num) or {}
-    pac_uid = global_state.get("paciente_id_usuario") or cita_state.get("paciente_id_usuario")
+    pac_uid = cita_state.get("paciente_id_usuario")
     if pac_uid:
         pac_por_uid = q_pac.filter(Paciente.id_usuario == int(pac_uid)).first()
         if pac_por_uid is None:
@@ -761,7 +663,6 @@ def emitir_receta_teleconsulta(
 
     # 2c. Paciente por nombre conectado en la sala o enviado en el comando
     for nombre_cand in (
-        global_state.get("paciente_nombre"),
         cita_state.get("paciente_nombre"),
         command.paciente_nombre,
     ):

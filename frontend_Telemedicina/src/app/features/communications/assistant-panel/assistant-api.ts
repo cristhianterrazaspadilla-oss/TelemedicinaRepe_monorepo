@@ -45,6 +45,7 @@ export interface HelpRecord {
 }
 
 export interface HelpAction {
+  cita_id?: number | null;
   tipo: 'orientar' | 'abrir' | 'reservar';
   id: string;
   etiqueta: string;

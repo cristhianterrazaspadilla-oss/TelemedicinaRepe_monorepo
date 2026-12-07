@@ -41,7 +41,7 @@ CATALOG = (
           "Directorio y alta de clínicas", ["Superadministración global"],
           ["En el menú del panel, abre Directorio y alta de clínicas.", "Usa la acción de registro para un alta directa."],
           ["Abre Solicitudes de ingreso para revisar una solicitud institucional."]),
-    entry("solicitudes", frozenset({"global"}), ("solicitudes", "solicitud de ingreso"),
+    entry("solicitudes", frozenset({"global"}), ("solicitud de ingreso",),
           "Solicitudes de ingreso", ["Superadministración global"],
           ["Abre Solicitudes de ingreso en el panel.", "Selecciona una solicitud para revisar su detalle."],
           ["Si la bandeja está vacía, comprueba el filtro de estado."]),

@@ -8,7 +8,7 @@ from .catalog import AUTHENTICATED, CATALOG, PURPOSES
 from .queries import CLARIFICATION_PROMPTS, WRITE_OR_FOREIGN, QueryActor, allows_query, execute, listing_action, query_fragment, query_hint
 from .schemas import Guide, GuideSelection, HelpAction, HelpRequest, HelpResponse, Operation, QueryContext, QuerySelection, QuickAccess
 from . import video
-from .topics import CONCEPTUAL, NEXT_STEP, identify_topics
+from .topics import CONCEPTUAL, FOLLOW_UP, NEXT_STEP, identify_topics, is_access_reference
 
 logger = logging.getLogger(__name__)
 
@@ -43,7 +43,6 @@ BOOKING_REQUEST = re.compile(
 )
 CURRENT_SCREEN = re.compile(r"\b(?:esta pantalla|esta seccion|este apartado|que hago aqui|que puedo hacer aqui|como empiezo aqui|para que sirve aqui|soy nuevo.*aqui)\b")
 COMPARISON = re.compile(r"\b(?:diferencia(?:s)?|distingue|compara|comparar)\b")
-FOLLOW_UP = re.compile(r"^(?:y\s+)?(?:como|donde)\s+(?:entro|accedo|llego|lo veo|la veo|lo abro|la abro|hago|sigo)\b")
 OPEN_QUERY_LIST = re.compile(
     r"^(?:por favor[,]?\s+)?(?:(?:quiero|puedo|puedes|podrias|me puedes|me podrias)\s+)?"
     r"(?:(?:ver|abrir|abre|muestra(?:me)?|ensena(?:me)?|consultar|consulta|mostrar|busca)\s+(?:el |la )?"
@@ -282,8 +281,13 @@ def answer(
     matches = [guide for guide in subjects if guide.id in available]
     denied = [guide for guide in subjects if guide.id not in available]
     follow_up = bool(FOLLOW_UP.match(question))
-    video_hint = (video.hint(question, previous_query)
-                  if "videoconsultas" in operations and not WRITE_OR_FOREIGN.search(question) else None)
+    access_reference = not subjects and is_access_reference(question)
+    video_destination = operations.get("videoconsultas")
+    video_hint = (
+        video.hint(question, previous_query if not subjects else None)
+        if video_destination and not WRITE_OR_FOREIGN.search(question)
+        and all(guide.id == video_destination for guide in subjects) else None
+    )
 
     if COMPARISON.search(question):
         if len(subjects) == 2:
@@ -319,7 +323,7 @@ def answer(
                        if not targets else "")
 
     asks_for_list = bool(OPEN_QUERY_LIST.fullmatch(question))
-    if (asks_for_list or (follow_up and not matches)) and not video_hint:
+    if (asks_for_list or access_reference) and not video_hint:
         if query_actor and previous_query and previous_query.operacion in operations:
             if previous_query.por_aclarar:
                 result = HelpResponse(mensaje=CLARIFICATION_PROMPTS[previous_query.por_aclarar[0]],
@@ -341,6 +345,8 @@ def answer(
             if example:
                 prompt += f" Indica el apartado, por ejemplo «{example}»."
             return HelpResponse(mensaje=prompt, intencion="aclarar", puede_reservar=can_book)
+        if not prior:
+            return clarify([], intro="¿A qué función o pantalla quieres entrar?")
         matches = prior
     elif len(matches) > 1 and request.pantalla in [guide.id for guide in matches]:
         if sum(guide.destino == "resultados_laboratorio" or guide.id.endswith("_laboratorio")
@@ -356,13 +362,16 @@ def answer(
         return HelpResponse(mensaje="Vamos a buscar una consulta.", intencion="reservar",
                             acciones=[BOOKING], puede_reservar=True)
 
+    read_operations = set(operations)
+    if not video_hint and not video.SUBJECT.search(question):
+        read_operations.discard("videoconsultas")
     selection = conversational_ai.select_guides({
         "consulta": IDENTIFIERS.sub(" ", question).strip(),
         "pantalla": request.pantalla,
         "temas_previos": [guide.id for guide in prior],
         "coincidencias": [guide.id for guide in matches],
         "puede_reservar": can_book,
-        "operaciones": list(operations),
+        "operaciones": [operation for operation in operations if operation in read_operations],
         "operacion_previa": previous_query.operacion if previous_query else None,
         "filtros_por_aclarar": previous_query.por_aclarar if previous_query else [],
         "guias": [{"id": entry.guide.id, "titulo": entry.guide.titulo, "terminos": entry.terms}
@@ -371,12 +380,12 @@ def answer(
     rejected = None
     candidate = None
     if isinstance(selection, GuideSelection):
-        accepts_query = bool(operations and (video_hint or allows_query(question))
+        accepts_query = bool(read_operations and (video_hint or (not access_reference and allows_query(question)))
                              and (previous_query or not query_fragment(question)))
         rejected = _selection_rejection(
             selection, available, [guide.id for guide in matches],
             can_book=can_book, follow_up=follow_up,
-            read_operations=set(operations), accepts_query=accepts_query,
+            read_operations=read_operations, accepts_query=accepts_query,
         )
         if not rejected and selection.intencion == "consultar":
             candidate = selection.consulta

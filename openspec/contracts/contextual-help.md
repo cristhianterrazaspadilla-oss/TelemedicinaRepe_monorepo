@@ -50,3 +50,9 @@ Una pregunta de existencia presenta la fecha, hora, contraparte y estado de la c
 ## Dictado del asistente
 
 POST /api/v1/asistente/transcribir acepta un único campo multipart audio de una sesión autenticada, en WebM, Ogg, MP4 o WAV, hasta 5 MiB. Devuelve { "texto": "..." } en español. La duración en el compositor se limita a 30 segundos. Usa el proveedor Groq configurado en backend y requiere conexión. Solo se envía el archivo de audio y el idioma, sin texto del compositor, identidad ni contexto clínico. Audio y transcripción son transitorios y quedan fuera de los registros técnicos. No inicia consultas ni reservas. HTTP 401 para sesión inválida, 413 para tamaño excesivo, 422 para archivo inválido y 429, 502, 503 o 504 para dificultades de transcripción. En Angular se añade una única vez al borrador actual, manteniendo sus ediciones. Enviar conserva los contratos de texto de Ayuda y Reservar.
+
+## Temas cualificados y referencias de acceso
+
+El catálogo reconoce variantes gramaticales equivalentes, incluidas las contracciones de la preposición, sin cambiar permisos ni destinos. «Solicitudes» por sí solo no identifica el alta de una organización. Una petición de registros de Lista de espera conserva el ámbito de CU07. Las preguntas de significado o de uso usan la guía, sin ejecutar lecturas. La guía de resultados de laboratorio facilita navegación autorizada, independientemente de posesivos como «mis».
+
+Una referencia de acceso sin tema se resuelve con la consulta o guía verificada del contexto firmado para el usuario, sesión, clínica y rol. Si falta el tema o hay varios, el asistente pide precisarlo sin iniciar una consulta. La operación de videoconsultas requiere una mención al tema o un seguimiento de la videoconsulta ya identificada. Una mención nueva y explícita de otro apartado tiene prioridad sobre el contexto anterior. Si la referencia válida es a una videoconsulta, se conservan la cita exacta y la revalidación en CU15.

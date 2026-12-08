@@ -74,3 +74,5 @@ adb install -r build/app/outputs/flutter-apk/app-debug.apk
 - Angular: 62 pruebas en cuatro archivos y compilación de producción con el origen HTTPS de Render. La compilación conservó cuatro avisos de tamaño.
 - Flutter: 48 pruebas focalizadas. Análisis sin errores ni advertencias, con 138 diagnósticos informativos. Compilación y ejecución Android pendientes por falta de Android SDK.
 - OpenSpec: `doctor`, validación estricta del cambio `completar-cu37-cu41` y 13 especificaciones base aprobadas, con avisos en especificaciones base. Esta ronda usó proveedores simulados en las pruebas automatizadas.
+
+Para reproducir las cuentas, informes y ventanas ficticias, consulta [Datos de defensa CU37–CU41](datos-defensa-cu37-cu41.md).

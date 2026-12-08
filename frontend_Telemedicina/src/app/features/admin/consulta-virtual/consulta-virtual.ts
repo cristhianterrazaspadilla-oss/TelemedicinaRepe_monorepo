@@ -1,3 +1,4 @@
+import { TranscriptionPanel } from '../../communications/teleconsulta-transcription/transcription-panel';
 import { combineLatest, distinctUntilChanged, map, Subject, takeUntil } from 'rxjs';
 import { AccesoTeleconsulta, ESTADO_ACCESO, TeleconsultaAccesoService } from '../../../core/services/teleconsulta-acceso.service';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
@@ -88,7 +89,7 @@ export interface TeleconsultaDoctorItem {
 @Component({
   selector: 'app-consulta-virtual',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [TranscriptionPanel, CommonModule, FormsModule],
   templateUrl: './consulta-virtual.html',
   styleUrls: ['./consulta-virtual.css']
 })
@@ -377,6 +378,7 @@ export class ConsultaVirtualComponent implements OnInit, OnDestroy {
 
   private temporizador?: any;
   private streamCamaraDoctor?: MediaStream;
+  protected readonly audioCu41 = () => this.webrtcService.pistaMicrofonoDe(this.streamCamaraDoctor);
   private streamPantallaDoctor?: MediaStream;
 
   ngOnInit(): void {
@@ -1056,6 +1058,7 @@ export class ConsultaVirtualComponent implements OnInit, OnDestroy {
   }
 
   private cerrarSalaDoctor(pacienteNombre: string, recetaGenerada: RecetaEmitidaResumen | null): void {
+    const cita = this.consultaActiva()?.idCita;
 
     this.detenerCamaraDoctor();
     this.detenerCompartirPantalla();
@@ -1069,7 +1072,8 @@ export class ConsultaVirtualComponent implements OnInit, OnDestroy {
     this.enLlamada.set(false);
     this.consultaActiva.set(null);
     this.vistaActual.set('lista');
-    this.volverAlListado();
+    if (cita) this.revisarCita(Number(cita));
+    else this.volverAlListado();
 
     if (recetaGenerada) {
       this.recetaEmitidaModal.set({ ...recetaGenerada });

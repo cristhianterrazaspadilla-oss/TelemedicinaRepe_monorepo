@@ -10,6 +10,7 @@
       @if (acceso(); as cita) {
         <p>{{ cita.paciente }} · {{ cita.fecha }} · {{ cita.hora_inicio }}–{{ cita.hora_fin }}</p>
         <p>{{ estadoAcceso[cita.acceso] }}</p>
+        @if (cita.acceso === 'FINALIZADA') { <app-transcription-panel [cita]="cita.id_cita" /> }
         <button type="button" class="rounded-lg bg-[#002d62] px-4 py-2 text-white"
                 [disabled]="cargandoAcceso()" (click)="revisarCita(cita.id_cita, cita.acceso === 'DISPONIBLE')">
           {{ cita.acceso === 'DISPONIBLE' ? 'Iniciar videoconsulta' : 'Comprobar acceso' }}
@@ -327,6 +328,7 @@
   <!-- VISTA 2: SALA DE VIDEOLLAMADA Y EXPEDIENTE CLÍNICO DE LA CONSULTA        -->
   <!-- ========================================================================= -->
   @if (vistaActual() === 'sala') {
+    @if (acceso(); as cita) { <app-transcription-panel [cita]="cita.id_cita" [sala]="true" [audio]="audioCu41" /> }
     <div>
 
       <!-- BARRA SUPERIOR CON BOTÓN DE REGRESO Y DATOS DEL PACIENTE -->

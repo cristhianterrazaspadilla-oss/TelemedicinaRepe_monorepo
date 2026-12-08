@@ -7,6 +7,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
     GEMINI_API_KEY: SecretStr = SecretStr("")
+    TELECONSULTA_TRANSCRIPTION_ENABLED: bool = False
+    AI_TELECONSULTA_SUMMARY_MODEL: str = "gemini-3.5-flash-lite"
     AI_HELP_MODEL: str = "gemini-3.5-flash-lite"
     AI_BOOKING_MODEL: str = "gemini-3.5-flash-lite"
     AI_BOOKING_TIMEZONE: str = "America/La_Paz"
@@ -210,15 +212,13 @@ class Settings(BaseSettings):
             stun_urls = [s.strip() for s in self.WEBRTC_STUN_SERVER.split(",") if s.strip()]
             if stun_urls:
                 servers.append({"urls": stun_urls})
-        if self.WEBRTC_TURN_SERVER:
-            turn_urls = [s.strip() for s in self.WEBRTC_TURN_SERVER.split(",") if s.strip()]
-            if turn_urls:
-                turn_entry = {"urls": turn_urls}
-                if self.WEBRTC_TURN_USERNAME:
-                    turn_entry["username"] = self.WEBRTC_TURN_USERNAME
-                if self.WEBRTC_TURN_CREDENTIAL:
-                    turn_entry["credential"] = self.WEBRTC_TURN_CREDENTIAL
-                servers.append(turn_entry)
+        turn_urls = [s.strip() for s in self.WEBRTC_TURN_SERVER.split(",") if s.strip()]
+        if turn_urls and self.WEBRTC_TURN_USERNAME.strip() and self.WEBRTC_TURN_CREDENTIAL.strip():
+            servers.append({
+                "urls": turn_urls,
+                "username": self.WEBRTC_TURN_USERNAME,
+                "credential": self.WEBRTC_TURN_CREDENTIAL,
+            })
         return servers
 
     @property

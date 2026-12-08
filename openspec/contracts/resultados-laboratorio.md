@@ -408,3 +408,8 @@ Detalle completo en `design.md`. Tablas nuevas: `resultados_laboratorio`, `fuent
 * Índice único parcial para carga manual duplicada: `(id_clinica, id_paciente, hash_archivo)` donde `origen = 'MANUAL'` y `estado = 'INCORPORADO'`.
 * `CHECK`: `INCORPORADO` ⇒ `id_paciente` y `id_examen` no nulos; `PENDIENTE_REVISION` ⇒ `id_paciente` e `id_documento` nulos; `SINCRONIZADO` ⇔ `id_fuente` e `id_externo` informados; `registrado_por` o `proceso` informado.
 * `UNIQUE (id_sincronizacion, id_externo)` en `sincronizaciones_laboratorio_items`.
+
+### Origen cámara CU39
+Una foto revisada se adjunta como el mismo archivo de imagen admitido por el flujo. Backend mantiene validación de contenido, tipo, tamaño, permisos y confirmación explícita. CU40 sigue leyendo mediciones confirmadas sin distinguir el método de captura.
+
+La captura Flutter conserva el tipo comprobado por la firma JPEG o PNG y descarta los formatos de cámara no admitidos antes de abrir la revisión. El servidor conserva las comprobaciones del archivo.

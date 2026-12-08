@@ -8,29 +8,32 @@ enum LabResultFileStatus { initial, loading, ready, error }
 
 enum LabResultFileKind { pdf, image, unsupported }
 
-/// Detecta el tipo real del archivo por sus primeros bytes (el cliente HTTP solo
-/// devuelve bytes, sin cabeceras). Si no es reconocible se usa el `content_type`
-/// declarado en el listado como respaldo.
-LabResultFileKind detectLabResultFileKind(Uint8List bytes, {String? declaredContentType}) {
+/// Detecta los formatos de informe admitidos a partir de su firma.
+String? detectLabResultMimeType(Uint8List bytes) {
   if (bytes.length >= 5 &&
       bytes[0] == 0x25 &&
       bytes[1] == 0x50 &&
       bytes[2] == 0x44 &&
       bytes[3] == 0x46 &&
       bytes[4] == 0x2D) {
-    return LabResultFileKind.pdf;
+    return 'application/pdf';
   }
   if (bytes.length >= 8 &&
       bytes[0] == 0x89 &&
       bytes[1] == 0x50 &&
       bytes[2] == 0x4E &&
       bytes[3] == 0x47) {
-    return LabResultFileKind.image;
+    return 'image/png';
   }
   if (bytes.length >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF) {
-    return LabResultFileKind.image;
+    return 'image/jpeg';
   }
-  switch ((declaredContentType ?? '').toLowerCase()) {
+  return null;
+}
+
+/// El visor conserva el MIME declarado como respaldo cuando desconoce la firma.
+LabResultFileKind detectLabResultFileKind(Uint8List bytes, {String? declaredContentType}) {
+  switch ((detectLabResultMimeType(bytes) ?? declaredContentType ?? '').toLowerCase()) {
     case 'application/pdf':
       return LabResultFileKind.pdf;
     case 'image/png':

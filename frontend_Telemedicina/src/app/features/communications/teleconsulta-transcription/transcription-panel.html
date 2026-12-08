@@ -1,0 +1,64 @@
+@if (estado(); as data) {
+  @if ((sala() && data.habilitada) || data.finalizada) {
+    <section class="my-3 space-y-2 rounded-xl border border-slate-300 bg-white p-3 text-sm text-slate-900">
+      <h2 class="font-semibold">Transcripción de la videoconsulta</h2>
+      @if (sala() && !data.finalizada) {
+        <p>Se enviará el audio de tu micrófono al servicio de transcripción solo con el consentimiento de ambos.</p>
+        @if (grabando()) { <p role="status" class="font-semibold">Transcripción activa. Capturando micrófono.</p> }
+        @else if (data.captura_propia) {
+          <p role="status">
+            {{ audio()() ? 'Transcripción autorizada. Esperando audio o procesando.' : 'Sin micrófono local activo para transcribir.' }}
+          </p>
+        }
+        @else if (data.activa && !data.captura_propia) { <p role="status">La captura de tu voz está asignada a otro dispositivo.</p> }
+        @else if (data.consentimiento_propio) { <p role="status">Consentimiento registrado. Esperando a la otra persona.</p> }
+        @if (!compatible) { <p>Este navegador no permite capturar audio para transcribir.</p> }
+        <button type="button" class="rounded border px-3 py-1 underline" [disabled]="cargando() || !compatible"
+                (click)="consentimiento(!data.consentimiento_propio)">
+          {{ data.consentimiento_propio ? 'Retirar consentimiento' : 'Aceptar transcripción' }}
+        </button>
+        @if (compatible && data.consentimiento_propio && !consented()) {
+          <button type="button" class="ml-2 underline" [disabled]="cargando()"
+                  (click)="consentimiento(true)">Reanudar captura en este dispositivo</button>
+        }
+        @if (!data.consentimiento_propio) {
+          <button type="button" class="ml-2 underline" [disabled]="cargando()" (click)="consentimiento(false)">Continuar sin transcripción</button>
+        }
+      }
+      @if (data.finalizada) {
+        <p>Transcripción parcial. Pueden faltar intervalos sin audio recibido o reconocido, incluido el último antes del cierre.</p>
+        @if (vozAusente(); as rol) { <p>El texto disponible no incluye intervenciones del {{ rol }}.</p> }
+        @if (data.pendientes) { <p role="status">Procesando {{ data.pendientes }} fragmento(s) recibido(s) antes del cierre.</p> }
+        @if (data.faltantes) { <p>{{ data.faltantes }} fragmento(s) descartado(s) o sin texto.</p> }
+        @if (data.segmentos.length) {
+          <ol class="max-h-52 list-decimal overflow-auto pl-6">
+            @for (segment of data.segmentos; track segment.rol + segment.id) {
+              <li>
+                <strong>{{ segment.rol === 'DOCTOR' ? 'Médico' : 'Paciente' }}</strong>
+                @if (segment.inicio_ms !== null) { <span> (aprox. {{ segment.inicio_ms / 1000 }} s)</span> }
+                @if (segment.solapamiento) { <span> · posible solapamiento</span> }
+                {{ segment.texto }}
+              </li>
+            }
+          </ol>
+        } @else { <p>No hay fragmentos de transcripción para esta consulta.</p> }
+        @if (data.confirmado_en) {
+          <h3 class="font-semibold">Resumen confirmado</h3><p class="whitespace-pre-wrap">{{ data.resumen }}</p>
+        } @else if (data.rol === 'DOCTOR' && data.segmentos.length) {
+          @if (data.resumen) {
+            <label class="block font-semibold" for="resumen-cu41">Borrador del resumen</label>
+            <textarea id="resumen-cu41" class="block w-full rounded border p-2" rows="7" maxlength="8000"
+                      [ngModel]="texto()" (ngModelChange)="texto.set($event)"></textarea>
+            <button type="button" class="mr-3 underline" [disabled]="cargando() || !modificado() || !texto().trim()" (click)="guardar()">Guardar correcciones</button>
+            <button type="button" class="underline" [disabled]="cargando() || modificado()" (click)="confirmar()">Confirmar y publicar al paciente</button>
+          } @else {
+            <button type="button" class="underline" [disabled]="cargando() || !!data.pendientes" (click)="borrador()">Generar borrador del resumen</button>
+          }
+        } @else if (data.segmentos.length) { <p>El resumen se mostrará cuando el médico lo confirme.</p> }
+        <button type="button" class="block underline" [disabled]="cargando()" (click)="refrescar()">Actualizar</button>
+      }
+      @if (cargando()) { <p role="status">Procesando…</p> }
+      @if (error()) { <p role="alert">{{ error() }}</p> }
+    </section>
+  }
+}

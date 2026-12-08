@@ -149,16 +149,25 @@ class ApiClient implements ApiClientInterface {
     }
   }
 
-  /// Audio autenticado. MultipartRequest fija el boundary; no se envía JSON.
   Future<dynamic> postAudio(String url, Uint8List bytes, {
     required String filename, required String mimeType,
+    Map<String, String> fields = const {},
+  }) => postFile(url, bytes, field: 'audio', filename: filename,
+      mimeType: mimeType, fields: fields);
+
+  Future<dynamic> postFile(String url, Uint8List bytes, {
+    required String field,
+    required String filename,
+    required String mimeType,
+    Map<String, String> fields = const {},
   }) async {
     try {
       final headers = await _buildHeaders();
       headers.remove('Content-Type');
       final request = http.MultipartRequest('POST', Uri.parse(url))
         ..headers.addAll(headers)
-        ..files.add(http.MultipartFile.fromBytes('audio', bytes,
+        ..fields.addAll(fields)
+        ..files.add(http.MultipartFile.fromBytes(field, bytes,
           filename: filename, contentType: MediaType.parse(mimeType)));
       final streamed = await _client.send(request)
           .timeout(ApiConfig.reportTranscriptionTimeoutDuration);
@@ -169,9 +178,6 @@ class ApiClient implements ApiClientInterface {
       throw TimeoutException();
     } on http.ClientException {
       throw NetworkException();
-    } catch (error) {
-      if (error is ApiException) rethrow;
-      throw NetworkException('No se pudo transcribir el audio.');
     }
   }
 

@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, status, Query, Request, HTTPException
+from fastapi import APIRouter, Depends, status, Query, Request, Response, HTTPException
 from sqlalchemy.orm import Session
 from typing import List, Optional
 from app.core.database import get_db
@@ -285,8 +285,9 @@ def limpiar_senales_webrtc(context=Depends(require_virtual_appointment)):
     "/teleconsulta/config",
     summary="Obtener configuración WebRTC ICE (STUN/TURN) y límites de sesión (CU14)",
 )
-def obtener_configuracion_teleconsulta():
-    """Retorna los servidores ICE configurados dinámicamente en el entorno y parámetros de sesión."""
+def obtener_configuracion_teleconsulta(response: Response, _user: Usuario = Depends(get_current_user)):
+    """Retorna los servidores ICE y parámetros de sesión al cliente autenticado."""
+    response.headers["Cache-Control"] = "private, no-store"
     from app.core.config import settings
     return {
         "iceServers": settings.webrtc_ice_servers,

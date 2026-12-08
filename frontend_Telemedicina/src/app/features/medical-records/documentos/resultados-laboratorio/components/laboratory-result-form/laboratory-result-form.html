@@ -147,6 +147,7 @@
             [attr.aria-invalid]="mensajeCampo('archivo') ? 'true' : null"
             [attr.aria-describedby]="'archivo-ayuda' + (mensajeCampo('archivo') ? ' archivo-error' : '')" />
           <p id="archivo-ayuda" class="mt-1 text-xs text-gray-500">PDF, JPG o PNG. Tamaño máximo 10 MB.</p>
+          <app-laboratory-camera (foto)="adjuntarFoto($event)" />
           @if (formulario.controls.archivo.value; as archivo) {
             <p class="mt-1 text-xs text-gray-600" data-testid="archivo-elegido">{{ archivo.name }} · {{ formatearTamano(archivo.size) }}</p>
           }

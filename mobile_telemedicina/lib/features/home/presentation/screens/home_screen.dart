@@ -1,3 +1,4 @@
+import '../../../medical_records/presentation/screens/lab_clinical_results_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../../../core/theme/app_colors.dart';
@@ -60,6 +61,13 @@ class HomeScreen extends StatelessWidget {
           ],
         ),
         actions: [
+          if (user != null)
+            IconButton(icon: const Icon(Icons.chat_outlined, color: Colors.white),
+              tooltip: 'Asistente', onPressed: () => Navigator.pushNamed(context, '/asistente')),
+          if (const {'medico', 'médico'}.contains(authController.userRole))
+            IconButton(icon: const Icon(Icons.science_outlined, color: Colors.white),
+              tooltip: 'Resultados de laboratorio', onPressed: () => Navigator.push(
+                context, MaterialPageRoute<void>(builder: (_) => const LabClinicalResultsScreen()))),
           IconButton(
             icon: const Icon(Icons.logout_rounded, color: Colors.white),
             tooltip: 'Cerrar Sesión',

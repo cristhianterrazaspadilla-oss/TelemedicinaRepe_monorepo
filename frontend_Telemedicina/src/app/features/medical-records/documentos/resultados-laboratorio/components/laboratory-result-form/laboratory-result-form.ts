@@ -14,6 +14,7 @@ import {
   hoyIso,
   validarArchivoCliente,
 } from '../../utils/laboratory-result-file';
+import { LaboratoryCamera } from '../laboratory-camera/laboratory-camera';
 import { LabPatientPicker } from '../lab-patient-picker/lab-patient-picker';
 
 export interface FormularioResultado {
@@ -46,7 +47,7 @@ export function validadorArchivo(control: AbstractControl<File | null>): Validat
 @Component({
   selector: 'app-laboratory-result-form',
   standalone: true,
-  imports: [ReactiveFormsModule, RouterLink, LabPatientPicker],
+  imports: [ReactiveFormsModule, RouterLink, LabPatientPicker, LaboratoryCamera],
   templateUrl: './laboratory-result-form.html',
 })
 export class LaboratoryResultForm implements OnInit {
@@ -101,6 +102,16 @@ export class LaboratoryResultForm implements OnInit {
   alElegirArchivo(evento: Event): void {
     const entrada = evento.target as HTMLInputElement;
     const archivo = entrada.files && entrada.files.length > 0 ? entrada.files[0] : null;
+    this.adjuntarArchivo(archivo);
+  }
+
+  adjuntarFoto(foto: File): void {
+    const entrada = this.campoArchivo()?.nativeElement;
+    if (entrada) entrada.value = "";
+    this.adjuntarArchivo(foto);
+  }
+
+  private adjuntarArchivo(archivo: File | null): void {
     this.formulario.controls.archivo.setValue(archivo);
     this.formulario.controls.archivo.markAsTouched();
     this.limpiarErrorServidor('archivo');

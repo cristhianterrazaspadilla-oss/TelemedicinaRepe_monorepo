@@ -6,12 +6,16 @@ import '../../../auth/presentation/controllers/auth_controller.dart';
 import '../../../teleconsulta/presentation/screens/chat_teleconsulta_screen.dart';
 import '../../../payments/presentation/screens/payment_checkout_screen.dart';
 import '../../../teleconsulta/presentation/screens/sala_espera_screen.dart';
+import '../../../teleconsulta/presentation/screens/teleconsulta_transcription_panel.dart';
 import '../../data/models/appointment_model.dart';
 import '../providers/appointment_provider.dart';
 import 'book_appointment_sheet.dart';
 
 class MisCitasScreen extends StatefulWidget {
-  const MisCitasScreen({super.key});
+  const MisCitasScreen({super.key, this.filterDate, this.filterFrom, this.filterStatus});
+  final String? filterDate;
+  final String? filterFrom;
+  final String? filterStatus;
 
   @override
   State<MisCitasScreen> createState() => _MisCitasScreenState();
@@ -24,7 +28,8 @@ class _MisCitasScreenState extends State<MisCitasScreen>
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 4, vsync: this);
+    _tabController = TabController(length: 4, vsync: this,
+      initialIndex: switch (widget.filterStatus) { 'COMPLETADA' => 2, 'CANCELADA' => 3, _ => 0 });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       Provider.of<AppointmentProvider>(context, listen: false).fetchAppointments();
     });
@@ -125,7 +130,12 @@ class _MisCitasScreenState extends State<MisCitasScreen>
   @override
   Widget build(BuildContext context) {
     final appointmentProvider = Provider.of<AppointmentProvider>(context);
-    final todas = appointmentProvider.appointments;
+    final todas = appointmentProvider.appointments.where((cita) {
+      final date = cita.fechaCita.split('T').first;
+      return (widget.filterDate == null || date == widget.filterDate)
+          && (widget.filterFrom == null || date.compareTo(widget.filterFrom!) >= 0)
+          && (widget.filterStatus == null || cita.estado.toUpperCase() == widget.filterStatus);
+    }).toList();
 
     // Clasificación dinámica de citas reales (cero mocks)
     final hoyStr = DateTime.now().toIso8601String().split('T')[0];
@@ -536,6 +546,12 @@ class _MisCitasScreenState extends State<MisCitasScreen>
 
           const Divider(height: 1, color: AppColors.divider),
 
+          if (cita.tipoConsulta == 'TELEMEDICINA' && !esCancelada)
+            TextButton(
+              onPressed: () => Navigator.push(context, MaterialPageRoute<void>(
+                builder: (_) => TeleconsultaRecordsScreen(appointment: cita.idCita))),
+              child: const Text('Ver transcripción y resumen'),
+            ),
           // Botones de Acción
           Padding(
             padding: const EdgeInsets.all(12),

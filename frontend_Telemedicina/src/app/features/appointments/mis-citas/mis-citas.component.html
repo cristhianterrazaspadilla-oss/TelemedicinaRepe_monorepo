@@ -235,7 +235,12 @@
               </button>
 
               <!-- Botón Entrar a la Sala (En citas de Videoconsulta) -->
-              @if (cita.modalidad === 'VIDEOCONSULTA') {
+              @if (cita.modalidad === 'VIDEOCONSULTA' && cita.estado === 'COMPLETADA') {
+                <a [routerLink]="['/citas', cita.id_cita, 'teleconsulta']"
+                   class="inline-flex items-center rounded-xl bg-[#002d62] px-4 py-2 text-xs font-bold text-white">
+                  Ver transcripción y resumen
+                </a>
+              } @else if (cita.modalidad === 'VIDEOCONSULTA') {
                 <a
                   [routerLink]="['/teleconsulta']" [queryParams]="{ idCita: cita.id_cita, medico: cita.medicoNombre, especialidad: cita.especialidad, clinica: cita.clinicaNombre, horario: cita.horario, ficha: cita.fichaCodigo }"
                   class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#002d62] hover:bg-[#001f44] text-white text-xs sm:text-sm font-bold shadow-xs transition-all cursor-pointer active:scale-95"

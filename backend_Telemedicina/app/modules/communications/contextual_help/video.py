@@ -7,7 +7,7 @@ from app.modules.communications.service import participante_conectado
 from app.modules.communications.teleconsulta_access import acceso_por_cita, ahora_local, listar_virtuales
 
 from .schemas import HelpAction, HelpRecord, HelpResponse, QueryContext, QueryFilters, QuerySelection
-from .topics import CONCEPTUAL
+from .topics import CONCEPTUAL, is_access_reference
 
 SUBJECT = re.compile(r"\b(?:videoconsultas?|videollamadas?|teleconsultas?|consultas? virtual(?:es)?)\b")
 ACCESS = re.compile(r"\b(?:entr(?:o|ar|a)|ingresar|ingreso|ingresa|abrir|abro|abre|acceder|accedo|accede|conectar(?:me)?)\b")
@@ -39,8 +39,7 @@ def hint(question: str, previous: QueryContext | None) -> QuerySelection | None:
                   (READ.search(question) and not opening)):
         return QuerySelection(operacion="videoconsultas", periodo="ahora"
                               if not opening and CURRENT.search(question) else None)
-    if continuing and ((opening and re.match(r"^(?:y )?(?:como entro|como abro|ya puedo|puedo|por donde|abre|abrir)\b", question))
-                       or CHOICE.fullmatch(question)):
+    if continuing and ((opening and is_access_reference(question)) or CHOICE.fullmatch(question)):
         return QuerySelection(operacion="videoconsultas")
     if continuing and previous.por_aclarar and re.match(r"^(?:hoy|manana|el \d|\d)", question):
         return QuerySelection(operacion="videoconsultas")

@@ -1,1 +1,1 @@
-export const API_ORIGIN = 'https://backend-telemedicina.onrender.com';
+export const API_ORIGIN = "https://telemedicina-repe-api.onrender.com";

@@ -13,14 +13,20 @@ PATIENT = "Lucia Laboratorio Demo"
 IDENTITY = "390040"
 
 
-def report_lines(day: date, glucose: int) -> list[str]:
-    return [
-        f"Paciente: {PATIENT}",
-        f"CI: {IDENTITY}",
+def report_lines(day: date, glucose: int, *, patient: str = PATIENT,
+                 identity: str = IDENTITY, expanded: bool = True) -> list[str]:
+    lines = [
+        f"Paciente: {patient}",
+        f"CI: {identity}",
         f"Fecha de examen: {day.isoformat()}",
         "",
         "Prueba de laboratorio         Resultado        Unidad       Referencia",
         f"Glucosa                       {glucose}               mg/dL        70 - 99",
+    ]
+    if not expanded:
+        return [*lines, "", "Glucosa: muestra suero, método enzimático."]
+    return [
+        *lines,
         "Creatinina                    <5                mg/dL        0.60 - 1.20",
         "Nitritos                      Negativo                       Negativo",
         "Hemoglobina                   13                unidad X     No indicada",
@@ -31,7 +37,8 @@ def report_lines(day: date, glucose: int) -> list[str]:
     ]
 
 
-def report_pdf(day: date, glucose: int) -> bytes:
+def report_pdf(day: date, glucose: int, *, patient: str = PATIENT,
+               identity: str = IDENTITY, expanded: bool = True) -> bytes:
     buffer = BytesIO()
     canvas = Canvas(buffer, pagesize=A4, invariant=True)
     canvas.setTitle("Informe ficticio CU39–CU40")
@@ -43,7 +50,7 @@ def report_pdf(day: date, glucose: int) -> bytes:
     canvas.line(48, 743, 547, 743)
     canvas.setFillColor(HexColor("#1f2937"))
     canvas.setFont("Courier", 10)
-    for index, line in enumerate(report_lines(day, glucose)):
+    for index, line in enumerate(report_lines(day, glucose, patient=patient, identity=identity, expanded=expanded)):
         canvas.drawString(48, 714 - index * 20, line)
     canvas.save()
     return buffer.getvalue()

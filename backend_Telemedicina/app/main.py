@@ -36,6 +36,7 @@ from app.modules.auth.planes.service import PlanError
 from app.modules.ai_assistant.router import router as ai_assistant_router, assistance_error_handler
 from app.modules.appointments.conversational_booking.router import router as conversational_booking_router
 from app.modules.communications.contextual_help.router import router as contextual_help_router
+from app.modules.communications.transcription.router import router as transcription_router
 from app.modules.ai_assistant.service import AssistanceError
 from app.modules.tenants.usage_billing.router import (
     router as billing_overages_router, billing_error_handler, billing_http_exception_handler,
@@ -148,6 +149,7 @@ app.include_router(analytics_router, prefix="/api/v1")
 # Teleconsulta y Chat en Tiempo Real (CU14, CU15)
 app.include_router(communications_router)
 app.include_router(communications_router, prefix="/api/v1")
+app.include_router(transcription_router, prefix="/api/v1")
 
 # Notificaciones y Recordatorios Multicanal (CU20)
 app.include_router(notificaciones_router)

@@ -1,0 +1,8 @@
+- [x] CU41 backend and Angular integration, isolated HTTP verification and migration.
+- [x] Demonstrate the configured Groq and Gemini adapters with synthetic audio and fictional text.
+- [x] CU39 camera input in Angular and Flutter with shared upload and validation, plus a CU40 Flutter view.
+- [x] Flutter assistant integration with existing authorized destinations, editable dictation and explicit booking.
+- [ ] Validate camera and audio on hardware and confirm interoperability across two devices.
+- [x] Route the authorized doctor and devices without a compatible microphone recorder to the existing Angular room.
+- [x] Verify capture ownership, chronological ordering, overlap, retries and the close/drain policy with focused local checks.
+- [ ] Verify the CU39 camera-to-CU40 flow and assistants across real Flutter and Angular sessions.

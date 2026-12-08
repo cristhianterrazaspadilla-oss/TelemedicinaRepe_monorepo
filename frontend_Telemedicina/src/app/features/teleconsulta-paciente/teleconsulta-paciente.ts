@@ -1,3 +1,4 @@
+import { TranscriptionPanel } from '../communications/teleconsulta-transcription/transcription-panel';
 import { combineLatest, distinctUntilChanged, map, Subject, takeUntil } from 'rxjs';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { AccesoTeleconsulta, ESTADO_ACCESO, TeleconsultaAccesoService } from '../../core/services/teleconsulta-acceso.service';
@@ -12,7 +13,7 @@ import { WebrtcTeleconsultaService } from '../../core/services/webrtc-teleconsul
 @Component({
   selector: 'app-teleconsulta-paciente',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [TranscriptionPanel, CommonModule, FormsModule],
   templateUrl: './teleconsulta-paciente.html',
   styleUrls: ['./teleconsulta-paciente.css']
 })
@@ -164,6 +165,7 @@ export class TeleconsultaPacienteComponent implements OnInit, OnDestroy {
 
   private temporizador?: any;
   private streamCamaraLocal?: MediaStream;
+  protected readonly audioCu41 = () => this.webrtcService.pistaMicrofonoDe(this.streamCamaraLocal);
   private streamPantalla?: MediaStream;
 
   extraerIniciales(nombre: string | null | undefined): string {

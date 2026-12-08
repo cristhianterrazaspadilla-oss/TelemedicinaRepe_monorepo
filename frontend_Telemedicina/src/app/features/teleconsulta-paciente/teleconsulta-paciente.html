@@ -5,6 +5,7 @@
     @if (acceso(); as cita) {
       <p>{{ cita.medico }} · {{ cita.fecha }} · {{ cita.hora_inicio }}–{{ cita.hora_fin }}</p>
       <p>{{ estadoAcceso[cita.acceso] }}</p>
+        @if (cita.acceso === 'FINALIZADA') { <app-transcription-panel [cita]="cita.id_cita" /> }
       <button type="button" class="rounded-lg bg-[#0b2948] px-4 py-2 text-white"
               [disabled]="estadoSala() === 'cargando'" (click)="comprobarAcceso(cita.acceso === 'DISPONIBLE')">
         {{ cita.acceso === 'DISPONIBLE' ? 'Entrar a la videollamada' : 'Comprobar acceso' }}
@@ -14,6 +15,7 @@
     <a class="block underline" href="/mis-citas">Volver a Mis citas</a>
   </section>
 } @else {
+@if (acceso(); as activa) { <app-transcription-panel [cita]="activa.id_cita" [sala]="true" [audio]="audioCu41" /> }
 <div class="min-h-screen bg-[#f1f5f9] p-4 lg:p-7 font-sans flex flex-col justify-between">
   
   <!-- 1. ENCABEZADO SUPERIOR DE LA SALA (CON INDICADOR DE ESTADO EN TIEMPO REAL) -->

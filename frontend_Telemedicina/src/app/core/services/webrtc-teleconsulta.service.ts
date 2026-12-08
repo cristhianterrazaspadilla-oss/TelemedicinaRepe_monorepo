@@ -35,6 +35,7 @@ export class WebrtcTeleconsultaService {
 
   private peerConnection?: RTCPeerConnection;
   private streamLocalActual?: MediaStream;
+  private readonly pistasMicrofonoLocal = new WeakSet<MediaStreamTrack>();
   private streamPantallaActual?: MediaStream;
   private idCitaActual: number | string = "";
   private miRol: 'DOCTOR' | 'PACIENTE' = 'DOCTOR';
@@ -200,8 +201,14 @@ export class WebrtcTeleconsultaService {
     return fallback;
   }
 
+  pistaMicrofonoDe(stream?: MediaStream): MediaStreamTrack | undefined {
+    return stream?.getAudioTracks().find((track) =>
+      this.pistasMicrofonoLocal.has(track) && track.enabled && track.readyState === 'live');
+  }
+
   private aplicarCancelacionEcoPistas(stream: MediaStream): void {
     stream.getAudioTracks().forEach((track) => {
+      this.pistasMicrofonoLocal.add(track);
       try {
         track.applyConstraints({
           echoCancellation: true,

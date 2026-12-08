@@ -94,6 +94,17 @@ describe('LaboratoryResultForm', () => {
     expect(raiz().querySelector('#archivo')?.getAttribute('aria-invalid')).toBe('true');
   });
 
+  it('adjunta el JPEG de la cámara sin crear un resultado hasta guardar', () => {
+    completar({ archivo: null });
+    const foto = new File(['imagen'], 'informe-camara.jpg', { type: 'image/jpeg' });
+    componente.adjuntarFoto(foto);
+    fixture.detectChanges();
+    expect(cargarManual).not.toHaveBeenCalled();
+    expect(raiz().querySelector('[data-testid="archivo-elegido"]')?.textContent).toContain(foto.name);
+    componente.enviar();
+    expect(cargarManual).toHaveBeenCalledWith(expect.objectContaining({ archivo: foto }));
+  });
+
   it('la fecha de realización no puede ser futura', () => {
     completar();
     componente.formulario.controls.fecha_realizacion.setValue('2999-01-01');

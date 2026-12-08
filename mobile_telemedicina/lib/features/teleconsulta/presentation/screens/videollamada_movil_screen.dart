@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import '../../../auth/presentation/controllers/auth_controller.dart';
 import '../../data/services/webrtc_movil_service.dart';
 import 'chat_teleconsulta_screen.dart';
+import 'teleconsulta_transcription_panel.dart';
 
 class VideollamadaMovilScreen extends StatefulWidget {
   final int idCita;
@@ -280,6 +281,14 @@ class _VideollamadaMovilScreenState extends State<VideollamadaMovilScreen> {
 
     return Scaffold(
       backgroundColor: const Color(0xFF0B1528),
+      bottomNavigationBar: SafeArea(
+        top: false,
+        child: TeleconsultaTranscriptionPanel(
+          key: ValueKey(widget.idCita),
+          appointment: widget.idCita,
+          microphone: () => _webrtc.microfonoDisponibleParaTranscripcion,
+        ),
+      ),
       body: SafeArea(
         child: Stack(
           children: [

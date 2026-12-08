@@ -110,6 +110,20 @@ LabResultFileController _controller(
     );
 
 void main() {
+  test('reconoce el MIME que debe conservar una foto capturada', () {
+    expect(
+      detectLabResultMimeType(Uint8List.fromList([0xFF, 0xD8, 0xFF])),
+      'image/jpeg',
+    );
+    expect(
+      detectLabResultMimeType(
+        Uint8List.fromList([0x89, 0x50, 0x4E, 0x47, 13, 10, 26, 10]),
+      ),
+      'image/png',
+    );
+    expect(detectLabResultMimeType(Uint8List.fromList([1, 2, 3])), isNull);
+  });
+
   group('LaboratoryResultsProvider', () {
     test('estados: initial -> loading -> success con datos', () async {
       final repo = _FakeRepo();

@@ -1,6 +1,6 @@
 class ApiConfig {
   static const String _defaultBaseUrl =
-      'https://backend-telemedicina.onrender.com';
+      'https://telemedicina-repe-api.onrender.com';
   static const String _configuredBaseUrl = String.fromEnvironment(
     'API_BASE_URL',
   );

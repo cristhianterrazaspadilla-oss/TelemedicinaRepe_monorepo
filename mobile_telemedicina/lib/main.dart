@@ -1,3 +1,5 @@
+import 'features/communications/presentation/controllers/conversational_assistant_controller.dart';
+import 'features/communications/presentation/screens/conversational_assistant_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:firebase_core/firebase_core.dart';
@@ -184,6 +186,10 @@ class TelemedicinaApp extends StatelessWidget {
             return provider;
           },
         ),
+        ChangeNotifierProxyProvider<AuthController, ConversationalAssistantController>(
+          create: (_) => ConversationalAssistantController(),
+          update: (_, auth, controller) => controller!..bind(auth.assistantAccountKey),
+        ),
         // Coordinador de ciclo de vida de sesión y reconciliación de tomas CU17
         ChangeNotifierProxyProvider2<
           AuthController,
@@ -328,6 +334,7 @@ class TelemedicinaApp extends StatelessWidget {
           '/forgot-password': (context) => const ForgotPasswordScreen(),
           '/reset-password': (context) => const ResetPasswordScreen(),
           '/home': (context) => const HomeScreen(),
+          '/asistente': (context) => const ConversationalAssistantScreen(),
           '/patient-profile': (context) =>
               const PatientOnlyRoute(child: PatientProfileScreen()),
           '/triage': (context) => TriagePage(),

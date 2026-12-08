@@ -123,6 +123,9 @@ class WebrtcMovilService extends ChangeNotifier {
   String get estadoConexionTexto => _estadoConexionTexto;
 
   bool get microfonoActivo => _microfonoActivo;
+  bool get microfonoDisponibleParaTranscripcion =>
+      _microfonoActivo && (_localStream?.getAudioTracks().any((track) => track.enabled) ?? false);
+
   bool get camaraActiva => _camaraActiva;
   bool get camaraFrontal => _camaraFrontal;
   bool get altavozActivo => _altavozActivo;

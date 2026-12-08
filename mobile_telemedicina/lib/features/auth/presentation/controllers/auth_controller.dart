@@ -46,6 +46,8 @@ class AuthController extends ChangeNotifier {
   bool get isProfileVerified => _profileVerified;
   String? get errorMessage => _errorMessage;
   String? get successMessage => _successMessage;
+  String? get assistantAccountKey => _currentUser == null || _isLoggingOut
+      ? null : '${_currentUser!.idUsuario}:${_currentUser!.idClinica}:$_sessionEpoch';
   bool get isAuthenticated => _currentUser != null;
   bool get isPatient => _currentUser?.isPatient ?? false;
   String? get userRole => _currentUser?.rolNombre?.toLowerCase();

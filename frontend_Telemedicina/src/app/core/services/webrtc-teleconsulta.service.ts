@@ -1,6 +1,7 @@
 import { Injectable, inject, signal } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
-import { firstValueFrom } from 'rxjs';
+import { defer, firstValueFrom, of, Subject, Subscription, switchMap, takeUntil, timeout, timer } from 'rxjs';
+import { PLAZO_SONDEO_TELECONSULTA_MS, sondearTeleconsulta } from './teleconsulta-sondeo';
 import { environment } from '../../../environments/environment';
 
 export interface WebrtcSenal {
@@ -45,9 +46,8 @@ export class WebrtcTeleconsultaService {
   private camaraLocalActiva = true;
   private microfonoLocalActivo = true;
 
-  private temporizadorSenales?: any;
-  private temporizadorReintento?: any;
-  private temporizadorRelayVideo?: any;
+  private ciclosSala?: Subscription;
+  private readonly cancelarEnvios = new Subject<void>();
   private videoCapturadorRelay?: HTMLVideoElement;
   private canvasCapturadorRelay?: HTMLCanvasElement;
   private canvasVirtualDom?: HTMLCanvasElement;
@@ -60,7 +60,7 @@ export class WebrtcTeleconsultaService {
   private pistasRemotas = new Map<string, MediaStreamTrack>();
   private ultimoHashPistasRemotas = '';
   private ultimoFrameRecibidoTs = 0;
-  private negociando = false;
+  private negociando?: RTCPeerConnection;
 
   private iceServers: RTCConfiguration = {
     iceServers: [
@@ -127,7 +127,19 @@ export class WebrtcTeleconsultaService {
   /**
    * Obtiene cámara y micrófono físicos con cancelación de eco acústico (AEC) y supresión de ruido.
    */
-  async crearStreamCamara(iniciales: string, nombre: string, rol: 'DOCTOR' | 'PACIENTE'): Promise<MediaStream> {
+  async crearStreamCamara(
+    iniciales: string, nombre: string, rol: 'DOCTOR' | 'PACIENTE',
+    vigente: () => boolean = () => true,
+  ): Promise<MediaStream | undefined> {
+    const usarStream = (stream: MediaStream): MediaStream | undefined => {
+      if (!vigente()) {
+        stream.getTracks().forEach(pista => pista.stop());
+        return undefined;
+      }
+      this.streamLocalActual = stream;
+      this.streamLocal.set(stream);
+      return stream;
+    };
     const audioConstraints: MediaTrackConstraints = {
       echoCancellation: true,
       noiseSuppression: true,
@@ -147,24 +159,22 @@ export class WebrtcTeleconsultaService {
           audio: audioConstraints
         });
         this.aplicarCancelacionEcoPistas(stream);
-        this.streamLocalActual = stream;
-        this.streamLocal.set(stream);
-        return stream;
+        return usarStream(stream);
       } catch {}
 
+      if (!vigente()) return;
       try {
         const streamGenerico = await navigator.mediaDevices.getUserMedia({
           video: true,
           audio: audioConstraints
         });
         this.aplicarCancelacionEcoPistas(streamGenerico);
-        this.streamLocalActual = streamGenerico;
-        this.streamLocal.set(streamGenerico);
-        return streamGenerico;
+        return usarStream(streamGenerico);
       } catch (err) {
         console.warn('Cámara ocupada o restringida, intentando micrófono real + cámara virtual:', err);
       }
 
+      if (!vigente()) return;
       let audioStreamReal: MediaStream | null = null;
       try {
         audioStreamReal = await navigator.mediaDevices.getUserMedia({
@@ -176,6 +186,10 @@ export class WebrtcTeleconsultaService {
         audioStreamReal = null;
       }
 
+      if (!vigente()) {
+        audioStreamReal?.getTracks().forEach(pista => pista.stop());
+        return;
+      }
       if (!audioStreamReal) {
         try {
           const soloVideo = await navigator.mediaDevices.getUserMedia({
@@ -183,22 +197,17 @@ export class WebrtcTeleconsultaService {
             audio: false
           });
           this.agregarPistaAudioSilenciosa(soloVideo);
-          this.streamLocalActual = soloVideo;
-          this.streamLocal.set(soloVideo);
-          return soloVideo;
+          return usarStream(soloVideo);
         } catch {}
       }
 
+      if (!vigente()) return;
       const virtualStream = this.crearStreamVirtual(iniciales, nombre, rol, audioStreamReal);
-      this.streamLocalActual = virtualStream;
-      this.streamLocal.set(virtualStream);
-      return virtualStream;
+      return usarStream(virtualStream);
     }
 
     const fallback = this.crearStreamVirtual(iniciales, nombre, rol, null);
-    this.streamLocalActual = fallback;
-    this.streamLocal.set(fallback);
-    return fallback;
+    return usarStream(fallback);
   }
 
   pistaMicrofonoDe(stream?: MediaStream): MediaStreamTrack | undefined {
@@ -392,8 +401,12 @@ export class WebrtcTeleconsultaService {
    * Inicializa la conexión P2P bidireccional (Audio + Video + Pantalla) entre Doctor y Paciente
    */
   async iniciarP2P(idCita: string | number, rol: 'DOCTOR' | 'PACIENTE', streamLocal: MediaStream): Promise<void> {
+    if (this.ciclosSala && String(this.idCitaActual) === String(idCita) && this.miRol === rol &&
+        this.streamLocalActual === streamLocal && this.peerConnection) return;
     this.detenerTemporizadores();
     this.cerrarPeerConnectionActual();
+    const ciclos = new Subscription();
+    this.ciclosSala = ciclos;
 
     this.idCitaActual = idCita;
     this.miRol = rol;
@@ -419,19 +432,20 @@ export class WebrtcTeleconsultaService {
     this.asegurarElementoAudioRemoto();
     this.construirPeerConnection(streamLocal);
 
-    this.iniciarSondeoSenales();
-    this.iniciarRelayVideo();
+    this.iniciarSondeoSenales(ciclos);
+    this.iniciarRelayVideo(ciclos);
 
     if (this.miRol === 'DOCTOR') {
       await this.crearYEnviarOferta();
     } else {
-      await this.enviarSenal(this.idCitaActual, 'PACIENTE', 'DOCTOR', 'JOIN', {
+      await this.enviarSenal(idCita, 'PACIENTE', 'DOCTOR', 'JOIN', {
         rol: 'PACIENTE',
         peerId: this.miPeerId
       });
     }
+    if (ciclos.closed) return;
 
-    this.temporizadorReintento = setInterval(async () => {
+    ciclos.add(timer(3500).pipe(switchMap(() => sondearTeleconsulta(() => defer(async () => {
       // Si el otro participante dejó de enviar frames y no hay conexión P2P activa, limpiar imagen congelada
       if (!this.p2pNativoConectado() && this.frameRemotoUrl() && this.ultimoFrameRecibidoTs > 0) {
         if (Date.now() - this.ultimoFrameRecibidoTs > 4500) {
@@ -452,15 +466,15 @@ export class WebrtcTeleconsultaService {
       }
 
       if (this.miRol === 'PACIENTE') {
-        await this.enviarSenal(this.idCitaActual, 'PACIENTE', 'DOCTOR', 'JOIN', {
+        await this.enviarSenal(idCita, 'PACIENTE', 'DOCTOR', 'JOIN', {
           rol: 'PACIENTE',
           peerId: this.miPeerId
-        });
+        }, undefined, true);
       } else if (this.miRol === 'DOCTOR' && (state === 'failed' || state === 'disconnected')) {
         this.construirPeerConnection(this.streamLocalActual!);
         await this.crearYEnviarOferta();
       }
-    }, 3500);
+    }), 3500))).subscribe());
   }
 
   private asegurarElementoAudioRemoto(): void {
@@ -476,7 +490,7 @@ export class WebrtcTeleconsultaService {
     }
   }
 
-  private iniciarRelayVideo(): void {
+  private iniciarRelayVideo(ciclos: Subscription): void {
     if (typeof document === 'undefined') return;
 
     if (!this.videoCapturadorRelay) {
@@ -507,14 +521,13 @@ export class WebrtcTeleconsultaService {
 
     this.actualizarFuenteVideoRelay();
 
-    if (this.temporizadorRelayVideo) clearInterval(this.temporizadorRelayVideo);
-    this.temporizadorRelayVideo = setInterval(() => {
-      if (!this.camaraLocalActiva && !this.streamPantallaActual) return;
-      if (!this.canvasCapturadorRelay) return;
+    ciclos.add(timer(500).pipe(switchMap(() => sondearTeleconsulta(() => {
+      if (!this.camaraLocalActiva && !this.streamPantallaActual) return of(null);
+      if (!this.canvasCapturadorRelay) return of(null);
 
       try {
         const ctx = this.canvasCapturadorRelay.getContext('2d');
-        if (!ctx) return;
+        if (!ctx) return of(null);
 
         let dibujado = false;
         if (this.videoCapturadorRelay && this.videoCapturadorRelay.readyState >= 2 && this.videoCapturadorRelay.videoWidth > 0) {
@@ -531,13 +544,14 @@ export class WebrtcTeleconsultaService {
           const dataUrl = this.canvasCapturadorRelay.toDataURL('image/jpeg', 0.45);
           if (dataUrl && dataUrl.length > 200) {
             const otroRol = this.miRol === 'DOCTOR' ? 'PACIENTE' : 'DOCTOR';
-            this.enviarSenalSoloBackend(this.idCitaActual, this.miRol, otroRol, 'VIDEO_FRAME', {
-              frame: dataUrl
-            });
+            return this.publicarSenal(this.idCitaActual, this.miRol, otroRol, 'VIDEO_FRAME', { frame: dataUrl });
           }
         }
       } catch {}
-    }, 500);
+      return of(null);
+    }, 500, señal => {
+      if (señal?.id) this.senalesProcesadas.add(señal.id);
+    }))).subscribe());
   }
 
   private actualizarFuenteVideoRelay(): void {
@@ -648,14 +662,17 @@ export class WebrtcTeleconsultaService {
   }
 
   private async crearYEnviarOferta(targetPeerId?: string): Promise<void> {
-    if (!this.peerConnection || this.miRol !== 'DOCTOR' || this.negociando) return;
-    this.negociando = true;
+    const pc = this.peerConnection;
+    if (!pc || this.miRol !== 'DOCTOR' || this.negociando === pc) return;
+    this.negociando = pc;
     try {
-      const offer = await this.peerConnection.createOffer({
+      const offer = await pc.createOffer({
         offerToReceiveAudio: true,
         offerToReceiveVideo: true
       });
-      await this.peerConnection.setLocalDescription(offer);
+      if (this.peerConnection !== pc) return;
+      await pc.setLocalDescription(offer);
+      if (this.peerConnection !== pc) return;
       await this.enviarSenal(
         this.idCitaActual,
         'DOCTOR',
@@ -670,32 +687,24 @@ export class WebrtcTeleconsultaService {
     } catch (err) {
       console.warn('Error al crear oferta WebRTC:', err);
     } finally {
-      this.negociando = false;
+      if (this.negociando === pc) this.negociando = undefined;
     }
   }
 
-  private iniciarSondeoSenales(): void {
-    if (this.temporizadorSenales) clearInterval(this.temporizadorSenales);
-    this.procesarSenales();
-    this.temporizadorSenales = setInterval(() => {
-      this.procesarSenales();
-    }, 450);
-  }
-
-  private procesarSenales(): void {
-    if (!this.idCitaActual || !this.peerConnection) return;
-
-    this.http
-      .get<WebrtcSenal[]>(`${environment.apiUrl}/citas/${this.idCitaActual}/webrtc/signal?para=${this.miRol}`)
-      .subscribe({
-        next: async (senales) => {
-          if (!senales || !Array.isArray(senales)) return;
-          for (const s of senales) {
-            await this.manejarSenalEntrante(s);
-          }
-        },
-        error: () => {}
-      });
+  private iniciarSondeoSenales(ciclos: Subscription): void {
+    const id = this.idCitaActual;
+    const rol = this.miRol;
+    ciclos.add(sondearTeleconsulta(
+      () => this.http.get<WebrtcSenal[]>(`${environment.apiUrl}/citas/${id}/webrtc/signal?para=${rol}`),
+      450,
+      async senales => {
+        if (!Array.isArray(senales)) return;
+        for (const señal of senales) {
+          if (ciclos.closed) return;
+          await this.manejarSenalEntrante(señal);
+        }
+      },
+    ).subscribe());
   }
 
   private async manejarSenalEntrante(s: WebrtcSenal): Promise<void> {
@@ -758,13 +767,18 @@ export class WebrtcTeleconsultaService {
           }
         }
 
-        await this.peerConnection!.setRemoteDescription(
+        const pc = this.peerConnection!;
+        await pc.setRemoteDescription(
           new RTCSessionDescription({ type: 'offer', sdp: s.data.sdp })
         );
-        await this.vaciarCandidatosPendientes();
+        if (this.peerConnection !== pc) return;
+        await this.vaciarCandidatosPendientes(pc);
+        if (this.peerConnection !== pc) return;
 
-        const answer = await this.peerConnection!.createAnswer();
-        await this.peerConnection!.setLocalDescription(answer);
+        const answer = await pc.createAnswer();
+        if (this.peerConnection !== pc) return;
+        await pc.setLocalDescription(answer);
+        if (this.peerConnection !== pc) return;
 
         await this.enviarSenal(
           this.idCitaActual,
@@ -782,11 +796,13 @@ export class WebrtcTeleconsultaService {
           return;
         }
         if (this.peerConnection.signalingState === 'have-local-offer') {
-          await this.peerConnection.setRemoteDescription(
+          const pc = this.peerConnection;
+          await pc.setRemoteDescription(
             new RTCSessionDescription({ type: 'answer', sdp: s.data.sdp })
           );
-          await this.vaciarCandidatosPendientes();
-          this.conexionEstablecida.set(true);
+          if (this.peerConnection !== pc) return;
+          await this.vaciarCandidatosPendientes(pc);
+          if (this.peerConnection === pc) this.conexionEstablecida.set(true);
         }
       } else if (s.tipo === 'CANDIDATE' && s.data) {
         if (s.targetPeerId && s.targetPeerId !== this.miPeerId) {
@@ -822,38 +838,25 @@ export class WebrtcTeleconsultaService {
     }
   }
 
-  private async vaciarCandidatosPendientes(): Promise<void> {
-    if (!this.peerConnection || !this.peerConnection.remoteDescription) return;
+  private async vaciarCandidatosPendientes(pc: RTCPeerConnection): Promise<void> {
+    if (!pc.remoteDescription) return;
     const pendientes = [...this.candidatosPendientes];
     this.candidatosPendientes = [];
     for (const cand of pendientes) {
+      if (this.peerConnection !== pc) return;
       try {
-        await this.peerConnection.addIceCandidate(new RTCIceCandidate(cand));
+        await pc.addIceCandidate(new RTCIceCandidate(cand));
       } catch {}
     }
   }
 
-  private async enviarSenalSoloBackend(
-    idCita: string | number,
-    de: string,
-    para: string,
-    tipo: string,
-    data: any
-  ): Promise<void> {
-    try {
-      const resp = await firstValueFrom(
-        this.http.post<WebrtcSenal>(`${environment.apiUrl}/citas/${idCita}/webrtc/signal`, {
-          de,
-          para,
-          tipo,
-          peerId: this.miPeerId,
-          data
-        })
-      );
-      if (resp && resp.id) {
-        this.senalesProcesadas.add(resp.id);
-      }
-    } catch {}
+  private publicarSenal(
+    idCita: string | number, de: string, para: string, tipo: string,
+    data: unknown, targetPeerId?: string,
+  ) {
+    return this.http.post<WebrtcSenal>(`${environment.apiUrl}/citas/${idCita}/webrtc/signal`, {
+      de, para, tipo, peerId: this.miPeerId, targetPeerId, data,
+    });
   }
 
   private async enviarSenal(
@@ -861,25 +864,21 @@ export class WebrtcTeleconsultaService {
     de: string,
     para: string,
     tipo: string,
-    data: any,
-    targetPeerId?: string
+    data: unknown,
+    targetPeerId?: string,
+    propagarError = false,
   ): Promise<void> {
     if (!idCita) return;
+    const ciclos = this.ciclosSala;
     try {
-      const resp = await firstValueFrom(
-        this.http.post<WebrtcSenal>(`${environment.apiUrl}/citas/${idCita}/webrtc/signal`, {
-          de,
-          para,
-          tipo,
-          peerId: this.miPeerId,
-          targetPeerId,
-          data
-        })
+      const respuesta = await firstValueFrom(this.publicarSenal(idCita, de, para, tipo, data, targetPeerId)
+        .pipe(timeout({ first: PLAZO_SONDEO_TELECONSULTA_MS }), takeUntil(this.cancelarEnvios)),
+        { defaultValue: null },
       );
-      if (resp && resp.id) {
-        this.senalesProcesadas.add(resp.id);
-      }
-    } catch {}
+      if (!ciclos?.closed && respuesta?.id) this.senalesProcesadas.add(respuesta.id);
+    } catch (error) {
+      if (propagarError) throw error;
+    }
   }
 
   /**
@@ -923,18 +922,9 @@ export class WebrtcTeleconsultaService {
   }
 
   private detenerTemporizadores(): void {
-    if (this.temporizadorSenales) {
-      clearInterval(this.temporizadorSenales);
-      this.temporizadorSenales = undefined;
-    }
-    if (this.temporizadorReintento) {
-      clearInterval(this.temporizadorReintento);
-      this.temporizadorReintento = undefined;
-    }
-    if (this.temporizadorRelayVideo) {
-      clearInterval(this.temporizadorRelayVideo);
-      this.temporizadorRelayVideo = undefined;
-    }
+    this.ciclosSala?.unsubscribe();
+    this.ciclosSala = undefined;
+    this.cancelarEnvios.next();
   }
 
   private cerrarPeerConnectionActual(): void {
@@ -968,6 +958,7 @@ export class WebrtcTeleconsultaService {
 
   cerrarConexion(): void {
     this.detenerTemporizadores();
+    this.idCitaActual = '';
     this.cerrarPeerConnectionActual();
     if (this.animacionVirtualId && typeof cancelAnimationFrame !== 'undefined') {
       cancelAnimationFrame(this.animacionVirtualId);

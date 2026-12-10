@@ -378,6 +378,7 @@ export class ConsultaVirtualComponent implements OnInit, OnDestroy {
 
   private temporizador?: any;
   private streamCamaraDoctor?: MediaStream;
+  private aperturaCamara = 0;
   protected readonly audioCu41 = () => this.webrtcService.pistaMicrofonoDe(this.streamCamaraDoctor);
   private streamPantallaDoctor?: MediaStream;
 
@@ -1123,26 +1124,30 @@ export class ConsultaVirtualComponent implements OnInit, OnDestroy {
   async iniciarCamaraDoctor(): Promise<void> {
     const iniciales = 'DG';
     const nombre = this.authService.userDisplayName() || 'Dr. Roberto Gómez Flores';
-    this.streamCamaraDoctor = await this.webrtcService.crearStreamCamara(iniciales, nombre, 'DOCTOR');
+    const activa = this.consultaActiva();
+    if (!activa) return;
+    const apertura = ++this.aperturaCamara;
+    const vigente = () => apertura === this.aperturaCamara;
+    const stream = await this.webrtcService.crearStreamCamara(iniciales, nombre, 'DOCTOR', vigente);
+    if (!stream || !vigente()) return;
+    this.streamCamaraDoctor = stream;
 
     this.webrtcService.setMicrofonoActivo(this.microfonoActivo());
     this.webrtcService.setCamaraActiva(this.camaraActiva());
 
     setTimeout(() => {
-      if (this.videoDoctorLocalRef?.nativeElement && this.streamCamaraDoctor) {
-        this.videoDoctorLocalRef.nativeElement.srcObject = this.streamCamaraDoctor;
+      if (vigente() && this.videoDoctorLocalRef?.nativeElement) {
+        this.videoDoctorLocalRef.nativeElement.srcObject = stream;
         this.videoDoctorLocalRef.nativeElement.muted = true;
         this.videoDoctorLocalRef.nativeElement.play().catch(() => {});
       }
     }, 80);
 
-    const activa = this.consultaActiva();
-    if (!activa) return;
-    const idCita = activa.idCita;
-    await this.webrtcService.iniciarP2P(idCita, 'DOCTOR', this.streamCamaraDoctor);
+    await this.webrtcService.iniciarP2P(activa.idCita, 'DOCTOR', stream);
   }
 
   detenerCamaraDoctor(): void {
+    this.aperturaCamara++;
     if (this.streamCamaraDoctor) {
       this.streamCamaraDoctor.getTracks().forEach((track) => track.stop());
       this.streamCamaraDoctor = undefined;

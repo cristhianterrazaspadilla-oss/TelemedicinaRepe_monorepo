@@ -11,7 +11,15 @@
         {{ cita.acceso === 'DISPONIBLE' ? 'Entrar a la videollamada' : 'Comprobar acceso' }}
       </button>
     }
-    @if (errorAcceso()) { <p role="alert">{{ errorAcceso() }}</p> }
+    @if (errorAcceso(); as error) {
+      <p role="alert">{{ error.mensaje }}</p>
+      @if (error.reintentar) {
+        <button type="button" class="rounded-lg bg-[#0b2948] px-4 py-2 text-white" (click)="comprobarAcceso()">
+          Reintentar comprobación
+        </button>
+      }
+      @if (error.iniciarSesion) { <a class="block underline" href="/login">Iniciar sesión</a> }
+    }
     <a class="block underline" href="/mis-citas">Volver a Mis citas</a>
   </section>
 } @else {

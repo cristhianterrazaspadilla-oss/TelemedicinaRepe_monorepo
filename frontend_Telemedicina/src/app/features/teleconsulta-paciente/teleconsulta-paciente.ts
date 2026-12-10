@@ -1,5 +1,6 @@
+import { HttpErrorResponse } from '@angular/common/http';
 import { TranscriptionPanel } from '../communications/teleconsulta-transcription/transcription-panel';
-import { combineLatest, distinctUntilChanged, map, Subject, takeUntil } from 'rxjs';
+import { combineLatest, distinctUntilChanged, map, Subject, takeUntil, timeout, TimeoutError } from 'rxjs';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { AccesoTeleconsulta, ESTADO_ACCESO, TeleconsultaAccesoService } from '../../core/services/teleconsulta-acceso.service';
 import { Component, OnInit, OnDestroy, DestroyRef, signal, inject, ViewChild, ElementRef, effect } from '@angular/core';
@@ -22,7 +23,7 @@ export class TeleconsultaPacienteComponent implements OnInit, OnDestroy {
   private readonly destroyRef = inject(DestroyRef);
   private readonly accesoService = inject(TeleconsultaAccesoService);
   readonly acceso = signal<AccesoTeleconsulta | null>(null);
-  readonly errorAcceso = signal('');
+  readonly errorAcceso = signal<{ mensaje: string; reintentar?: boolean; iniciarSesion?: boolean } | null>(null);
   readonly estadoAcceso = ESTADO_ACCESO;
   readonly estadoSala = signal<'consulta' | 'cargando' | 'sala'>('consulta');
 
@@ -165,6 +166,7 @@ export class TeleconsultaPacienteComponent implements OnInit, OnDestroy {
 
   private temporizador?: any;
   private streamCamaraLocal?: MediaStream;
+  private aperturaCamara = 0;
   protected readonly audioCu41 = () => this.webrtcService.pistaMicrofonoDe(this.streamCamaraLocal);
   private streamPantalla?: MediaStream;
 
@@ -193,33 +195,57 @@ export class TeleconsultaPacienteComponent implements OnInit, OnDestroy {
   }
 
   comprobarAcceso(entrar = false): void {
-    if (this.estadoSala() === 'cargando') return;
+    if (this.estadoSala() !== 'consulta') return;
     const id = Number(this.route.snapshot.paramMap.get('id') ?? this.route.snapshot.queryParamMap.get('idCita'));
     if (!Number.isSafeInteger(id) || id < 1) {
-      this.errorAcceso.set('Abre una videoconsulta desde Mis citas.');
+      this.errorAcceso.set({ mensaje: 'Abre una videoconsulta desde Mis citas.' });
       return;
     }
-    this.errorAcceso.set('');
+    this.errorAcceso.set(null);
     this.estadoSala.set('cargando');
-    this.accesoService.consultar(id).pipe(takeUntil(this.cambioCita), takeUntilDestroyed(this.destroyRef)).subscribe({
+    this.accesoService.consultar(id, true).pipe(
+      timeout({ first: 10000 }),
+      takeUntil(this.cambioCita),
+      takeUntilDestroyed(this.destroyRef),
+    ).subscribe({
       next: (cita) => {
         this.acceso.set(cita);
         if (!entrar || cita.acceso !== 'DISPONIBLE' || cita.rol !== 'PACIENTE') {
           this.estadoSala.set('consulta');
           return;
         }
-        this.accesoService.entrar(cita.id_cita, 'PACIENTE').pipe(takeUntil(this.cambioCita), takeUntilDestroyed(this.destroyRef)).subscribe({
+        this.accesoService.entrar(cita.id_cita, 'PACIENTE').pipe(
+          timeout({ first: 10000 }),
+          takeUntil(this.cambioCita),
+          takeUntilDestroyed(this.destroyRef),
+        ).subscribe({
           next: () => this.abrirSala(cita),
-          error: () => this.accesoFallido('No se pudo entrar. Vuelve a comprobar el acceso.'),
+          error: error => this.accesoFallido(error, true),
         });
       },
-      error: () => this.accesoFallido('La videoconsulta no está disponible en esta sesión.'),
+      error: error => this.accesoFallido(error),
     });
   }
 
-  private accesoFallido(mensaje: string): void {
-    this.errorAcceso.set(mensaje);
+  private accesoFallido(error: unknown, alEntrar = false): void {
+    const estado = error instanceof HttpErrorResponse ? error.status : undefined;
+    this.acceso.set(null);
     this.estadoSala.set('consulta');
+
+    if (estado === 401) {
+      this.errorAcceso.set({ mensaje: 'Tu sesión expiró. Inicia sesión para comprobar el acceso.', iniciarSesion: true });
+    } else if (estado === 403) {
+      this.errorAcceso.set({ mensaje: 'Tu sesión no tiene permiso para acceder a esta videoconsulta.' });
+    } else if (estado === 404) {
+      this.errorAcceso.set({ mensaje: 'No se encontró esta videoconsulta para tu sesión.' });
+    } else if (alEntrar && estado === 409) {
+      this.errorAcceso.set({ mensaje: 'El estado de la sala cambió. Vuelve a comprobar el acceso.', reintentar: true });
+    } else if (error instanceof TimeoutError || estado === 0 || estado === 408 || estado === 429 ||
+               (estado !== undefined && estado >= 500)) {
+      this.errorAcceso.set({ mensaje: 'El servicio tarda en responder o no está disponible temporalmente.', reintentar: true });
+    } else {
+      this.errorAcceso.set({ mensaje: 'No se pudo comprobar el acceso a esta videoconsulta.' });
+    }
   }
 
   private abrirSala(acceso: AccesoTeleconsulta): void {
@@ -419,31 +445,29 @@ export class TeleconsultaPacienteComponent implements OnInit, OnDestroy {
     const iniciales = this.cita().pacienteIniciales || 'AG';
     const nombre = this.cita().pacienteNombre || 'Ana Gutiérrez';
 
-    this.streamCamaraLocal = await this.webrtcService.crearStreamCamara(
-      iniciales,
-      nombre,
-      'PACIENTE'
-    );
+    const apertura = ++this.aperturaCamara;
+    const idCita = this.cita().idCita;
+    const vigente = () => apertura === this.aperturaCamara;
+    const stream = await this.webrtcService.crearStreamCamara(iniciales, nombre, 'PACIENTE', vigente);
+    if (!stream || !vigente()) return;
+    this.streamCamaraLocal = stream;
 
     this.webrtcService.setMicrofonoActivo(this.microfonoActivo());
     this.webrtcService.setCamaraActiva(this.camaraActiva());
 
     setTimeout(() => {
-      if (this.videoPacienteLocalRef?.nativeElement && this.streamCamaraLocal) {
-        this.videoPacienteLocalRef.nativeElement.srcObject = this.streamCamaraLocal;
+      if (vigente() && this.videoPacienteLocalRef?.nativeElement) {
+        this.videoPacienteLocalRef.nativeElement.srcObject = stream;
         this.videoPacienteLocalRef.nativeElement.muted = true;
         this.videoPacienteLocalRef.nativeElement.play().catch(() => {});
       }
     }, 80);
 
-    await this.webrtcService.iniciarP2P(
-      this.cita().idCita,
-      'PACIENTE',
-      this.streamCamaraLocal
-    );
+    await this.webrtcService.iniciarP2P(idCita, 'PACIENTE', stream);
   }
 
   detenerCamaraPaciente(): void {
+    this.aperturaCamara++;
     if (this.streamCamaraLocal) {
       this.streamCamaraLocal.getTracks().forEach((t) => t.stop());
       this.streamCamaraLocal = undefined;

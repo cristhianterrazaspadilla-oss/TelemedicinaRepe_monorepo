@@ -1,5 +1,6 @@
-import { HttpClient } from '@angular/common/http';
+import { HttpClient, HttpContext } from '@angular/common/http';
 import { inject, Injectable } from '@angular/core';
+import { SKIP_AUTH_LOGOUT } from '../interceptors/auth.interceptor';
 import { environment } from '../../../environments/environment';
 
 export interface AccesoTeleconsulta {
@@ -29,12 +30,16 @@ export const ESTADO_ACCESO: Record<AccesoTeleconsulta['acceso'], string> = {
 @Injectable({ providedIn: 'root' })
 export class TeleconsultaAccesoService {
   private readonly http = inject(HttpClient);
-  consultar(id: number) {
-    return this.http.get<AccesoTeleconsulta>(this.url(id) + '/teleconsulta/acceso');
+  consultar(id: number, mostrarErrorEnPantalla = false) {
+    return this.http.get<AccesoTeleconsulta>(this.url(id) + '/teleconsulta/acceso', {
+      context: new HttpContext().set(SKIP_AUTH_LOGOUT, mostrarErrorEnPantalla),
+    });
   }
 
   entrar(id: number, rol: 'DOCTOR' | 'PACIENTE') {
-    return this.http.post(this.url(id) + '/presencia', { rol, conectado: true });
+    return this.http.post(this.url(id) + '/presencia', { rol, conectado: true }, {
+      context: new HttpContext().set(SKIP_AUTH_LOGOUT, rol === 'PACIENTE'),
+    });
   }
 
   private url(id: number): string {

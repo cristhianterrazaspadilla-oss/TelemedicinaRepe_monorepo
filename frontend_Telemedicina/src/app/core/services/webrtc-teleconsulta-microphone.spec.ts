@@ -28,3 +28,22 @@ it('entrega a CU41 solo el micrófono físico local que abrió WebRTC', async ()
   local.enabled = false;
   expect(webrtc.pistaMicrofonoDe(stream)).toBeUndefined();
 });
+
+it('libera las pistas si el permiso de medios se resuelve después de abandonar la sala', async () => {
+  const pista = { stop: vi.fn(), applyConstraints: vi.fn(async () => {}) };
+  const stream = { getTracks: () => [pista], getAudioTracks: () => [pista] } as unknown as MediaStream;
+  let conceder!: (stream: MediaStream) => void;
+  const getUserMedia = vi.fn(() => new Promise<MediaStream>(resolver => { conceder = resolver; }));
+  vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
+  TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting()] });
+  const webrtc = TestBed.inject(WebrtcTeleconsultaService);
+  let vigente = true;
+
+  const captura = webrtc.crearStreamCamara('A', 'Paciente ficticio', 'PACIENTE', () => vigente);
+  vigente = false;
+  conceder(stream);
+
+  expect(await captura).toBeUndefined();
+  expect(webrtc.streamLocal()).toBeNull();
+  expect(pista.stop).toHaveBeenCalledOnce();
+});

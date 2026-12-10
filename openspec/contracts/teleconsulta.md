@@ -159,3 +159,9 @@ Se admite entrada si la cita está CONFIRMADA, la sesión no figura finalizada y
 Presencia y señalización REST de WebRTC corresponden a la cita exacta y al rol autenticado. El cierre en una sala no afecta otra. El cliente conserva el transporte existente por HTTP, sin dependencia de un nuevo WebSocket. Presencia en memoria requiere un único proceso mientras siga la implementación de señalización existente.
 
 El primer ingreso requiere POST de presencia aceptado. Se rechazan cambios de rol y se valida el horario nuevamente antes de admitir señales. El médico finaliza por la presencia de la sala, que persiste en el modelo CU14 existente. Los latidos tienen caducidad y el estado de la sala se distingue del estado de la cita.
+
+## 5. Sondeo y comprobación desde la sala web
+
+Angular admite una petición activa por canal recurrente de presencia, chat, señalización y mantenimiento de la sala. Limita la espera, espacia nuevos intentos tras fallar y cancela al salir o cambiar de cita. Un latido periódico expresa la presencia actual. Las escrituras explícitas conservan su flujo y no se repiten automáticamente.
+
+La comprobación del paciente tiene un plazo. El cliente distingue 401, 403 y 404 respetando el ocultamiento de recursos ajenos. Un fallo temporal permite volver a comprobar con GET. El ingreso solo vuelve a enviar presencia tras una acción explícita y nueva comprobación disponible.

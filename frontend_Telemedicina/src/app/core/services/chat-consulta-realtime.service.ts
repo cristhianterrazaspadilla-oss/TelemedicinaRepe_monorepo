@@ -1,7 +1,8 @@
 import { MicrophoneActivity } from './microphone-activity.service';
-import { tap } from 'rxjs';
+import { Subscription, tap, timeout } from 'rxjs';
 import { Injectable, inject, signal } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
+import { PLAZO_SONDEO_TELECONSULTA_MS, sondearTeleconsulta } from './teleconsulta-sondeo';
 import { environment } from '../../../environments/environment';
 
 export interface MensajeConsulta {
@@ -15,6 +16,12 @@ export interface MensajeConsulta {
   archivoTamano?: string;
   archivoTipo?: string;
   archivoUrl?: string;
+}
+
+interface PresenciaConsulta {
+  estado?: string;
+  doctor_conectado?: boolean;
+  paciente_conectado?: boolean;
 }
 
 @Injectable({
@@ -34,13 +41,18 @@ export class ChatConsultaRealtimeService {
   readonly doctorNombre = signal<string>('Dr. Roberto Gómez Flores');
   readonly pacienteNombre = signal<string>('Mateo Valdez Quiroga');
 
-  private heartbeatTimer?: any;
-  private pollingBackendTimer?: any;
+  private latido?: Subscription;
+  private sondeos?: Subscription;
   private idCitaActual: number | string | null = null;
   private esInstanciaDoctor = false;
   private esInstanciaPaciente = false;
 
   iniciarSesion(idConsulta: string | number, nombrePaciente: string): void {
+    if (this.idCitaActual !== null && String(this.idCitaActual) === String(idConsulta)) return;
+    this.detenerSincronizacionBackend();
+    this.detenerLatido();
+    this.esInstanciaDoctor = false;
+    this.esInstanciaPaciente = false;
     this.microphone.enterCall();
     this.idCitaActual = idConsulta;
     this.consultaFinalizada.set(false);
@@ -51,177 +63,122 @@ export class ChatConsultaRealtimeService {
     this.iniciarSincronizacionBackend();
   }
 
-  iniciarSincronizacionBackend(): void {
-    this.detenerSincronizacionBackend();
-    this.sincronizarConBackend();
-
-    this.pollingBackendTimer = setInterval(() => {
-      this.sincronizarConBackend();
-    }, 1200);
-  }
-
-  detenerSincronizacionBackend(): void {
-    if (this.pollingBackendTimer) {
-      clearInterval(this.pollingBackendTimer);
-      this.pollingBackendTimer = undefined;
-    }
-  }
-
-  sincronizarConBackend(): void {
+  private iniciarSincronizacionBackend(): void {
     const id = this.idCitaActual;
-    if (!id) return;
+    if (!id || this.sondeos) return;
 
-    // 1. Sincronizar presencia y estado de finalización con el backend
-    this.http.get<any>(`${environment.apiUrl}/citas/${id}/presencia`).subscribe({
-      next: (data) => {
-        if (this.idCitaActual === id && data) {
-          if (data.estado === 'FINALIZADA' && !this.esInstanciaDoctor) {
-            this.consultaFinalizada.set(true);
-            this.doctorConectado.set(false);
-            return;
-          }
-          if (typeof data.doctor_conectado === 'boolean') {
-            if (!this.esInstanciaDoctor) {
-              this.doctorConectado.set(data.doctor_conectado);
-            }
-          }
-          if (typeof data.paciente_conectado === 'boolean') {
-            if (!this.esInstanciaPaciente) {
-              this.pacienteConectado.set(data.paciente_conectado);
-            }
-          }
-        }
-      },
-      error: () => {}
-    });
-
-    // 2. Sincronizar mensajes de chat
-    this.http.get<MensajeConsulta[]>(`${environment.apiUrl}/citas/${id}/chat/realtime`).subscribe({
-      next: (mensajesServidor) => {
-        if (this.idCitaActual === id && Array.isArray(mensajesServidor) && mensajesServidor.length > 0) {
-          this.mensajes.update((locales) => {
-            const idsLocales = new Set(locales.map((m) => m.id));
-            let hayNuevos = false;
-            const listaActualizada = [...locales];
-
-            for (const ms of mensajesServidor) {
-              if (!idsLocales.has(ms.id)) {
-                listaActualizada.push(ms);
-                hayNuevos = true;
-              }
-            }
-
-            if (hayNuevos) {
-              return listaActualizada;
-            }
-            return locales;
+    this.sondeos = new Subscription();
+    this.sondeos.add(sondearTeleconsulta(
+      () => this.http.get<PresenciaConsulta>(`${environment.apiUrl}/citas/${id}/presencia`),
+      1200,
+      data => this.actualizarPresenciaRemota(data),
+    ).subscribe());
+    this.sondeos.add(sondearTeleconsulta(
+      () => this.http.get<MensajeConsulta[]>(`${environment.apiUrl}/citas/${id}/chat/realtime`),
+      1200,
+      mensajes => {
+        if (!Array.isArray(mensajes) || !mensajes.length) return;
+        this.mensajes.update(locales => {
+          const ids = new Set(locales.map(mensaje => mensaje.id));
+          const nuevos = mensajes.filter(mensaje => {
+            if (ids.has(mensaje.id)) return false;
+            ids.add(mensaje.id);
+            return true;
           });
-        }
+          return nuevos.length ? [...locales, ...nuevos] : locales;
+        });
       },
-      error: () => {}
-    });
+    ).subscribe());
   }
 
-  // --- MÉTODOS DE PRESENCIA DEL DOCTOR ---
+  private detenerSincronizacionBackend(): void {
+    this.sondeos?.unsubscribe();
+    this.sondeos = undefined;
+  }
 
   iniciarPresenciaDoctor(nombreDoctor: string = 'Dr. Roberto Gómez Flores'): void {
     this.esInstanciaDoctor = true;
     this.consultaFinalizada.set(false);
     this.doctorNombre.set(nombreDoctor);
     this.doctorConectado.set(true);
-
-    this.reportarPresenciaBackend('DOCTOR', true, nombreDoctor);
-    this.sincronizarConBackend();
-
-    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
-    this.heartbeatTimer = setInterval(() => {
-      this.reportarPresenciaBackend('DOCTOR', true, this.doctorNombre());
-    }, 2000);
+    this.iniciarLatido('DOCTOR', nombreDoctor);
   }
 
   detenerPresenciaDoctor(): void {
-    this.esInstanciaDoctor = false;
-    this.doctorConectado.set(false);
-    if (this.heartbeatTimer) {
-      clearInterval(this.heartbeatTimer);
-      this.heartbeatTimer = undefined;
-    }
-    this.reportarPresenciaBackend('DOCTOR', false);
-    this.detenerSincronizacionBackend();
-    this.idCitaActual = null;
-    this.microphone.leaveCall();
+    this.salirDeSala('DOCTOR');
   }
 
   finalizarConsultaPorDoctor() {
+    const sondeos = this.sondeos;
     return this.http.post(environment.apiUrl + '/citas/' + this.idCitaActual + '/presencia', {
       rol: 'FINALIZAR', conectado: false,
     }).pipe(tap(() => {
-      this.esInstanciaDoctor = false;
-      this.doctorConectado.set(false);
-      this.pacienteConectado.set(false);
-      clearInterval(this.heartbeatTimer);
-      this.detenerSincronizacionBackend();
-      this.idCitaActual = null;
-      this.microphone.leaveCall();
+      if (this.sondeos === sondeos) this.limpiarSesion();
     }));
   }
-
-  // --- MÉTODOS DE PRESENCIA DEL PACIENTE ---
 
   iniciarPresenciaPaciente(nombrePaciente: string = 'Mateo Valdez Quiroga'): void {
     this.esInstanciaPaciente = true;
     this.consultaFinalizada.set(false);
     this.pacienteNombre.set(nombrePaciente);
     this.pacienteConectado.set(true);
-
-    this.reportarPresenciaBackend('PACIENTE', true, nombrePaciente);
-
-    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
-    this.heartbeatTimer = setInterval(() => {
-      this.reportarPresenciaBackend('PACIENTE', true, this.pacienteNombre());
-    }, 2000);
-
-    this.sincronizarConBackend();
+    this.iniciarLatido('PACIENTE', nombrePaciente);
   }
 
   detenerPresenciaPaciente(): void {
-    this.esInstanciaPaciente = false;
-    this.pacienteConectado.set(false);
-    if (this.heartbeatTimer) {
-      clearInterval(this.heartbeatTimer);
-      this.heartbeatTimer = undefined;
-    }
-    this.reportarPresenciaBackend('PACIENTE', false);
+    this.salirDeSala('PACIENTE');
+  }
+
+  private iniciarLatido(rol: 'DOCTOR' | 'PACIENTE', nombre: string): void {
+    const id = this.idCitaActual;
+    if (!id || this.latido) return;
+    this.latido = sondearTeleconsulta(
+      () => this.http.post<PresenciaConsulta>(`${environment.apiUrl}/citas/${id}/presencia`, {
+        rol, conectado: true, nombre,
+      }),
+      2000,
+      data => this.actualizarPresenciaRemota(data),
+    ).subscribe();
+  }
+
+  private detenerLatido(): void {
+    this.latido?.unsubscribe();
+    this.latido = undefined;
+  }
+
+  private salirDeSala(rol: 'DOCTOR' | 'PACIENTE'): void {
+    const id = this.idCitaActual;
+    if (!id) return;
+    this.limpiarSesion();
+    this.http.post(`${environment.apiUrl}/citas/${id}/presencia`, { rol, conectado: false })
+      .pipe(timeout({ first: PLAZO_SONDEO_TELECONSULTA_MS }))
+      .subscribe({ error: () => {} });
+  }
+
+  private limpiarSesion(): void {
+    this.detenerLatido();
     this.detenerSincronizacionBackend();
+    this.esInstanciaDoctor = false;
+    this.esInstanciaPaciente = false;
+    this.doctorConectado.set(false);
+    this.pacienteConectado.set(false);
     this.idCitaActual = null;
     this.microphone.leaveCall();
   }
 
-  private reportarPresenciaBackend(rol: 'DOCTOR' | 'PACIENTE', conectado: boolean, nombre?: string): void {
-    const id = this.idCitaActual;
-    if (!id) return;
-
-    this.http.post<any>(`${environment.apiUrl}/citas/${id}/presencia`, {
-      rol,
-      conectado,
-      nombre
-    }).subscribe({
-      next: (res) => {
-        if (this.idCitaActual === id && res) {
-          if (res.estado === 'FINALIZADA' && rol === 'PACIENTE') {
-            this.consultaFinalizada.set(true);
-            this.doctorConectado.set(false);
-            return;
-          }
-          if (rol === 'DOCTOR' && typeof res.paciente_conectado === 'boolean') {
-            this.pacienteConectado.set(res.paciente_conectado);
-          } else if (rol === 'PACIENTE' && typeof res.doctor_conectado === 'boolean') {
-            this.doctorConectado.set(res.doctor_conectado);
-          }
-        }
-      },
-      error: () => {}
-    });
+  private actualizarPresenciaRemota(data: PresenciaConsulta): void {
+    if (!data) return;
+    if (data.estado === 'FINALIZADA' && !this.esInstanciaDoctor) {
+      this.consultaFinalizada.set(true);
+      this.doctorConectado.set(false);
+      return;
+    }
+    if (!this.esInstanciaDoctor && typeof data.doctor_conectado === 'boolean') {
+      this.doctorConectado.set(data.doctor_conectado);
+    }
+    if (!this.esInstanciaPaciente && typeof data.paciente_conectado === 'boolean') {
+      this.pacienteConectado.set(data.paciente_conectado);
+    }
   }
 
   // --- MENSAJERÍA Y ARCHIVOS ADJUNTOS ---
